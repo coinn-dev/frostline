@@ -22,6 +22,10 @@ import android.view.View;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import android.graphics.drawable.GradientDrawable;
+import android.location.Location;
+import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
 import android.widget.Toast;
 
 import java.util.ArrayList;
@@ -32,113 +36,135 @@ import java.util.Locale;
 /** The phone as a radio of its own: no watch needed. The talk key stays at the bottom; everything else scrolls. */
 final class RadioTab implements SensorEventListener {
     static final int ASK_ON = 21, ASK_MIC = 22;
-    private static final int LIVE = 0xFFFF4B3A;
+    static final int LIVE = 0xFFFF4B3A;
     private static final int[] QUICK = {0, 1, 5, 3, 2, 4};
 
     private final PhoneActivity a;
     private final Handler h = new Handler(Looper.getMainLooper());
     private LinearLayout friends, talkLines;
+    private GridStage stage;
     private View talk;
-    private TextView big, small, note, log, regroup, target;
+    private TextView big, small, title, note, log, regroup, target;
     private String drawn = "", face = "";
     private boolean holding, on;
 
     RadioTab(PhoneActivity a) { this.a = a; }
 
-    /** Fills the page and the strip above the tabs. */
+    /** The grid with everybody on it, then the same friends as a list. The keys stay in the strip above the tabs. */
     void show(LinearLayout root, LinearLayout dock) {
         drawn = face = "";
         PhoneRadio s = PhoneRadio.on;
-        LinearLayout card = a.card("Friends");
-        note = a.text("", 14, a.T2, PhoneActivity.REG);
+        FrameLayout top = new FrameLayout(a);
+        top.addView(stage = new GridStage(a), new FrameLayout.LayoutParams(-1, -1));
+        stage.picked = id -> { PhoneRadio r = PhoneRadio.on; if (r != null) for (PhoneRadio.Friend f : r.friends()) if (f.id == id) person(f); };
+        LinearLayout words = column();
+        words.addView(title = a.over(a.text("", 32, a.T1, PhoneActivity.KEY)));
+        words.addView(note = a.over(a.text("", 15, a.T2, PhoneActivity.REG)));
         note.setLineSpacing(0, 1.3f);
-        card.addView(note);
-        friends = column();
-        card.addView(friends);
-
-        regroup = null;
-        log = null;
+        note.setPadding(0, a.dp(7), 0, 0);
+        FrameLayout.LayoutParams at = new FrameLayout.LayoutParams(-1, -2);
+        at.setMargins(a.dp(16), a.dp(20), a.dp(s == null ? 16 : 84), 0);
+        top.addView(words, at);
         if (s != null) {
-            LinearLayout send = a.card("Send to everyone");
-            for (int i = 0; i < QUICK.length; i += 2) {
-                LinearLayout row = new LinearLayout(a);
-                for (int k = 0; k < 2; k++) {
-                    int which = QUICK[i + k];
-                    LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -1, 1);
-                    if (k == 1) lp.setMarginStart(a.dp(8));
-                    row.addView(a.button(Note.QUICK_TEXT[which], false, v -> { if (PhoneRadio.on != null) PhoneRadio.on.quick(which); }), lp);
-                }
-                send.addView(row, a.gap(i == 0 ? 0 : 8));
-            }
-            send.addView(regroup = a.button("Meet at my spot", true, v -> {
-                PhoneRadio r = PhoneRadio.on;
-                if (r != null) if (r.meeting()) r.endRegroup(); else r.regroup();
-            }), a.gap(8));
-            send.addView(log = a.text("", 14, a.T2, PhoneActivity.REG), a.gap(14));
-            log.setLineSpacing(0, 1.45f);
+            android.widget.ImageView off = new android.widget.ImageView(a);
+            off.setImageDrawable(new TabIcon(TabIcon.POWER, a.T1, 0, a.getResources().getDisplayMetrics().density));
+            off.setScaleType(android.widget.ImageView.ScaleType.CENTER);
+            off.setPadding(0, 0, 0, a.dp(5));
+            off.setBackground(new Key(a.S2, a.dp(12)));
+            off.setContentDescription("Turn the radio off");
+            off.setOnClickListener(v -> dialog("Turn the radio off?").setMessage("Friends won't be able to reach this phone.").setNegativeButton("Keep it on", null)
+                    .setPositiveButton("Turn off", (d, w) -> { a.startService(new Intent(a, PhoneRadio.class).setAction("off")); h.postDelayed(a::build, 300); }).show());
+            at = new FrameLayout.LayoutParams(a.dp(52), a.dp(54), Gravity.TOP | Gravity.END);
+            at.setMargins(0, a.dp(16), a.dp(16), 0);
+            top.addView(off, at);
+        }
+        a.stage(top);
+
+        friends = null;
+        log = null;
+        regroup = null;
+        if (s != null) {
+            friends = a.card("Friends");
+            log = a.text("", 15, a.T2, PhoneActivity.REG);
+            log.setLineSpacing(0, 1.5f);
+            a.card("Messages").addView(log);
         }
 
-        LinearLayout set = a.card("Radio setup");
-        SharedPreferences p = PhoneRadio.prefs(a);
-        String code = p.getString("code", "");
-        row(set, "Group code", code.isEmpty() ? "Not set" : code, v -> askCode());
-        row(set, "Channel", String.format(Locale.US, "CH %02d", PhoneRadio.channel(a)), v -> {
-            p.edit().putInt("channel", PhoneRadio.channel(a) % 16 + 1).apply();
-            again();
-        });
-        row(set, "Friends see where I am", PhoneRadio.flag(a, "share") ? "While the radio is on" : "Off", v -> flip("share"));
-        long used = s == null ? 0 : s.dataUsed();
-        row(set, "Mobile data a day", PhoneRadio.data(a) == 0 ? "Off" : code.isEmpty() ? "Needs a group code" : LIMITS[PhoneRadio.data(a)] + (used > 0 ? String.format(Locale.US, ", %.1f used", used / 1e6) : ""), v -> {
-            p.edit().putInt("dataLimit", (PhoneRadio.data(a) + 1) % LIMITS.length).apply();       // the radio reads it by itself within 15 s
-            a.build();
-        });
-        TextView why = a.text("Used only when a friend is out of range. An hour of talking is about 15 MB. Wi-Fi doesn't count.", 13, a.T2, PhoneActivity.REG);
-        why.setLineSpacing(0, 1.3f);
-        set.addView(why, a.gap(10));
-        row(set, "Noise remover", Cleaner.describe(p), v -> { });
-        if (s != null) set.addView(a.button("Radio off", false, v -> {
-            a.startService(new Intent(a, PhoneRadio.class).setAction("off"));
-            h.postDelayed(a::build, 300);
-        }), a.gap(16));
-
-        dock.setPadding(a.dp(16), a.dp(10), a.dp(16), a.dp(12));
-        target = a.text("", 14, a.ACCENT_TEXT, PhoneActivity.MED);
+        dock.setBackgroundColor(a.BG);
+        dock.setPadding(0, 0, 0, a.dp(12));
+        if (s != null) {
+            HorizontalScrollView side = new HorizontalScrollView(a);
+            side.setHorizontalScrollBarEnabled(false);
+            side.setClipToPadding(false);
+            side.setPadding(a.dp(16), a.dp(10), a.dp(8), 0);
+            LinearLayout row = new LinearLayout(a);
+            row.addView(regroup = chip("Meet here", true, v -> { PhoneRadio r = PhoneRadio.on; if (r != null) if (r.meeting()) r.endRegroup(); else r.regroup(); }));
+            for (int which : QUICK) row.addView(chip(Note.QUICK_TEXT[which], false, v -> {
+                if (PhoneRadio.on == null) return;
+                PhoneRadio.on.quick(which);
+                Toast.makeText(a, "Sent: " + Note.QUICK_TEXT[which], Toast.LENGTH_SHORT).show();
+            }));
+            side.addView(row);
+            dock.addView(side);
+        }
+        target = a.text("", 14, Look.asText(a.ACCENT, a.BG), PhoneActivity.MED);
         target.setGravity(Gravity.CENTER);
-        target.setPadding(0, a.dp(8), 0, a.dp(12));
+        target.setMinHeight(a.dp(44));
         target.setOnClickListener(v -> { if (PhoneRadio.on != null) PhoneRadio.on.talkTo(0); });
         dock.addView(target);
         talkLines = column();
         talkLines.setGravity(Gravity.CENTER);
-        talkLines.setMinimumHeight(a.dp(124));
-        talkLines.setPadding(a.dp(12), a.dp(10), a.dp(12), a.dp(20));
-        big = a.text("", 34, a.ON_ACCENT, PhoneActivity.KEY);
+        talkLines.setMinimumHeight(a.dp(128));
+        talkLines.setPadding(a.dp(12), a.dp(10), a.dp(12), a.dp(22));
+        big = a.text("", 38, a.ON_ACCENT, PhoneActivity.KEY);
         big.setGravity(Gravity.CENTER);
-        small = a.text("", 14, a.ON_ACCENT, PhoneActivity.MED);
+        small = a.text("", 15, a.ON_ACCENT, PhoneActivity.MED);
         small.setGravity(Gravity.CENTER);
-        small.setPadding(0, a.dp(8), 0, 0);
+        small.setPadding(0, a.dp(7), 0, 0);
         talkLines.addView(big);
         talkLines.addView(small);
         talkLines.setOnTouchListener(this::press);
         talkLines.setOnClickListener(v -> { if (PhoneRadio.on == null) turnOn(); });
         talk = talkLines;
-        dock.addView(talk, new LinearLayout.LayoutParams(-1, -2));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+        lp.setMargins(a.dp(16), a.dp(10), a.dp(16), 0);
+        dock.addView(talk, lp);
         start();
         draw();
     }
 
-    private static final String[] LIMITS = {"Off", "1 MB, messages only", "50 MB, with voice", "200 MB, with voice"};
-
-    private void row(LinearLayout card, String name, String value, View.OnClickListener l) {
-        LinearLayout r = column();
-        r.setPadding(a.dp(14), a.dp(11), a.dp(14), a.dp(15));
-        r.setBackground(new Key(a.S2, a.dp(9)));
-        r.addView(a.text(name, 13, a.T2, PhoneActivity.REG));
-        TextView v = a.text(value, 18, a.T1, PhoneActivity.KEY);
-        v.setPadding(0, a.dp(4), 0, 0);
-        r.addView(v);
-        r.setOnClickListener(l);
-        card.addView(r, a.gap(card.getChildCount() == 0 ? 0 : 8));
+    private TextView chip(String s, boolean main, View.OnClickListener l) {
+        TextView t = a.text(s, 16, main ? a.ON_ACCENT : a.T1, PhoneActivity.MED);
+        t.setGravity(Gravity.CENTER);
+        t.setMinHeight(a.dp(50));
+        t.setPadding(a.dp(16), 0, a.dp(16), a.dp(5));
+        t.setBackground(new Key(main ? a.ACCENT : a.S2, a.dp(12)));
+        t.setOnClickListener(l);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
+        lp.setMarginEnd(a.dp(8));
+        t.setLayoutParams(lp);
+        return t;
     }
+
+    /** On the Setup tab: set once, then left alone. */
+    void settings(LinearLayout set) {
+        SharedPreferences p = PhoneRadio.prefs(a);
+        String code = p.getString("code", "");
+        a.item(set, "Group code", "The same on every phone and watch", code.isEmpty() ? "SET" : code, v -> askCode());
+        a.item(set, "Channel", "Everyone needs the same one", String.format(Locale.US, "%02d", PhoneRadio.channel(a)), v -> {
+            p.edit().putInt("channel", PhoneRadio.channel(a) % 16 + 1).apply();
+            again();
+        });
+        a.item(set, "Friends see where I am", "While the radio is on", PhoneRadio.flag(a, "share") ? "ON" : "OFF", v -> flip("share"));
+        long used = PhoneRadio.on == null ? 0 : PhoneRadio.on.dataUsed();
+        a.item(set, "Mobile data a day", (code.isEmpty() ? "Needs a group code. " : "") + "Used only when a friend is out of range. An hour of talking is about 15 to 20 MB. Wi-Fi doesn't count."
+                + (used > 0 ? String.format(Locale.US, " Used today: %.1f MB.", used / 1e6) : ""), LIMITS[PhoneRadio.data(a)], v -> {
+            p.edit().putInt("dataLimit", (PhoneRadio.data(a) + 1) % LIMITS.length).apply();       // the radio reads it by itself within 15 s
+            a.build();
+        });
+        a.item(set, "Noise remover", Cleaner.describe(p), null);
+    }
+    private static final String[] LIMITS = {"OFF", "1 MB", "50 MB", "200 MB"};
 
     private LinearLayout column() { LinearLayout l = new LinearLayout(a); l.setOrientation(LinearLayout.VERTICAL); return l; }
 
@@ -152,7 +178,7 @@ final class RadioTab implements SensorEventListener {
         on = true;
         SensorManager sm = a.getSystemService(SensorManager.class);
         Sensor c = sm.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR);
-        if (c != null) sm.registerListener(this, c, 200_000);
+        if (c != null) sm.registerListener(this, c, SensorManager.SENSOR_DELAY_UI);
         h.postDelayed(every, 1000);
     }
 
@@ -176,6 +202,7 @@ final class RadioTab implements SensorEventListener {
         if (s == null) return;
         SensorManager.getRotationMatrixFromVector(turn, e.values);
         s.heading = (float) Math.toDegrees(SensorManager.getOrientation(turn, angles)[0]);
+        if (stage != null) stage.turn(s.heading);
     }
     @Override public void onAccuracyChanged(Sensor s, int x) { }
 
@@ -186,60 +213,71 @@ final class RadioTab implements SensorEventListener {
         if ((s == null) != (regroup == null)) { h.post(a::build); return; }        // switched on or off elsewhere
         int mode = s == null ? 0 : s.mode();
         List<PhoneRadio.Friend> all = s == null ? new ArrayList<>() : s.friends();
+        String only = "";
+        if (s != null && s.talkingTo() != 0) for (PhoneRadio.Friend f : all) if (f.id == s.talkingTo()) only = f.name;
 
-        String main = s == null ? "TURN ON" : mode == 1 ? "ON AIR" : mode == 2 ? "LISTEN" : "HOLD TO TALK", sub = s == null ? "Works without a watch" : s.status();
+        String main = s == null ? "TURN ON" : mode == 1 ? "ON AIR" : mode == 2 ? "LISTEN" : "HOLD TO TALK";
+        String sub = s == null ? "Works without a watch" : mode == 2 ? s.status() : only.isEmpty() ? !s.heard() ? "Nobody in range right now" : "Everyone hears you" : "Only " + only + " hears you";
         if (!(main + sub).equals(face)) {
             face = main + sub;
             int fill = mode == 1 ? LIVE : mode == 2 ? Store.COLORS[Math.floorMod(s.talkerColour(), Store.COLORS.length)] : a.ACCENT, ink = Look.on(fill);
-            talk.setBackground(new Key(fill, a.dp(16)));
+            talk.setBackground(new Key(fill, a.dp(18)));
             big.setText(main);
             big.setTextColor(ink);
             small.setText(sub);
             small.setTextColor(ink);
         }
-        String only = "";
-        if (s != null && s.talkingTo() != 0) for (PhoneRadio.Friend f : all) if (f.id == s.talkingTo()) only = "Only " + f.name + " hears you. Tap for everyone";
-        target.setText(only);
+        target.setText(only.isEmpty() ? "" : "Talk to everyone instead");
         target.setVisibility(only.isEmpty() ? View.GONE : View.VISIBLE);
 
-        note.setText(s == null ? "Turn the radio on to talk with Frostline watches and phones nearby. No signal needed." : "Looking for friends. They need the same channel and group code.");
-        note.setVisibility(s == null || all.isEmpty() ? View.VISIBLE : View.GONE);
-        if (s != null) {
-            regroup.setText((s.meeting() ? "Clear meeting point" + s.meetText() : "Meet at my spot").toUpperCase(Locale.ROOT));
-            String l = String.join("\n", s.log());
-            log.setText(l);
-            log.setVisibility(l.isEmpty() ? View.GONE : View.VISIBLE);
+        String code = PhoneRadio.prefs(a).getString("code", "");
+        title.setText((s == null ? "Radio off" : s.status()).toUpperCase(Locale.ROOT));
+        note.setText(s == null ? "Talk to Frostline watches and phones nearby. No signal needed."
+                : String.format(Locale.US, "Channel %02d", PhoneRadio.channel(a)) + (code.isEmpty() ? ", no group code yet. Set it in Setup" : ", code " + code)
+                + (all.isEmpty() ? ". Friends need the same." : ""));
+        Location me = s == null ? null : s.where();
+        List<GridStage.Mark> marks = new ArrayList<>();
+        for (PhoneRadio.Friend f : all) {
+            GridStage.Mark m = new GridStage.Mark();
+            m.id = f.id;
+            m.name = f.name;
+            m.colour = Store.COLORS[Math.floorMod(f.colour, Store.COLORS.length)];
+            m.out = s.isOut(f);
+            m.talking = mode == 2 && s.talking() == f.id;
+            boolean known = me != null && !Double.isNaN(f.lat);
+            m.metres = known ? (float) Geo.metres(me.getLatitude(), me.getLongitude(), f.lat, f.lon) : 0;
+            m.bearing = known ? Geo.bearing(me.getLatitude(), me.getLongitude(), f.lat, f.lon) : Float.NaN;
+            m.far = known ? (m.out ? "last seen " : "") + (m.metres < 15 ? m.out ? "here" : "beside you" : m.metres < 1000 ? Math.round(m.metres / 5) * 5 + " m" : String.format(Locale.US, "%.1f km", m.metres / 1000)) : m.out ? "out of range" : "in range";
+            marks.add(m);
         }
+        stage.set(s != null, mode == 1, marks);
+        if (s == null) return;
+        regroup.setText(s.meeting() ? "Clear meeting point" : "Meet here");
+        String l = String.join("\n", s.log());
+        log.setText(l.isEmpty() ? "Messages and alerts show up here." : l);
 
         StringBuilder key = new StringBuilder();
         for (PhoneRadio.Friend f : all) key.append(f.id).append(f.name).append(s.describe(f)).append(s.isOut(f)).append(f.colour);
         if (key.toString().equals(drawn)) return;              // don't rebuild under somebody's finger
         drawn = key.toString();
         friends.removeAllViews();
+        if (all.isEmpty()) {
+            TextView t = a.text("Nobody yet. They appear by themselves once their radio is on nearby, on the same channel and group code.", 15, a.T2, PhoneActivity.REG);
+            t.setLineSpacing(0, 1.35f);
+            friends.addView(t);
+        }
         for (PhoneRadio.Friend f : all) {
             boolean out = s.isOut(f);
-            LinearLayout r = new LinearLayout(a);
-            r.setGravity(Gravity.CENTER_VERTICAL);
-            r.setPadding(a.dp(14), a.dp(11), a.dp(14), a.dp(15));
-            r.setBackground(new Key(a.S2, a.dp(9)));
-            android.graphics.drawable.GradientDrawable dot = new android.graphics.drawable.GradientDrawable();     // full: here. Ring: out of range
-            dot.setShape(android.graphics.drawable.GradientDrawable.OVAL);
-            int col = Look.asText(Store.COLORS[Math.floorMod(f.colour, Store.COLORS.length)], a.S2);
+            LinearLayout r = a.item(friends, f.name, s.describe(f), v -> person(f));
+            GradientDrawable dot = new GradientDrawable();     // full: here. Ring: out of range
+            dot.setShape(GradientDrawable.OVAL);
+            int col = Look.asText(Store.COLORS[Math.floorMod(f.colour, Store.COLORS.length)], a.S1);
             if (out) dot.setStroke(a.dp(3), col); else dot.setColor(col);
             View d = new View(a);
             d.setBackground(dot);
-            LinearLayout.LayoutParams dl = new LinearLayout.LayoutParams(a.dp(18), a.dp(18));
-            dl.setMarginEnd(a.dp(14));
-            r.addView(d, dl);
-            LinearLayout t = column();
-            t.addView(a.text(f.name, 20, a.T1, PhoneActivity.KEY));
-            TextView what = a.text(s.describe(f), 14, a.T2, PhoneActivity.REG);
-            what.setLineSpacing(0, 1.3f);
-            what.setPadding(0, a.dp(4), 0, 0);
-            t.addView(what);
-            r.addView(t, new LinearLayout.LayoutParams(0, -2, 1));
-            r.setOnClickListener(v -> person(f));
-            friends.addView(r, a.gap(friends.getChildCount() == 0 ? 0 : 8));
+            LinearLayout.LayoutParams dl = new LinearLayout.LayoutParams(a.dp(16), a.dp(16));
+            dl.setMarginEnd(a.dp(16));
+            r.addView(d, 0, dl);
         }
     }
 

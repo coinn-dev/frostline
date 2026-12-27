@@ -33,7 +33,7 @@ public class PhoneActivity extends Activity {
     private static final String GPX = "application/gpx+xml";
 
     // the rider's colours, shared with the watch (see Look)
-    int BG, S1, S2, S3, EDGE, T1, T2, T3, ACCENT, ON_ACCENT, ACCENT_TEXT;
+    int BG, S1, S2, S3, EDGE, T1, T2, T3, GRID, GRID_STRONG, ACCENT, ON_ACCENT, ACCENT_TEXT;
     static final Typeface KEY = Typeface.create("sans-serif-condensed", Typeface.BOLD);
     static final Typeface REG = Typeface.create("sans-serif", Typeface.NORMAL);
     static final Typeface MED = Typeface.create("sans-serif-medium", Typeface.NORMAL);
@@ -60,7 +60,11 @@ public class PhoneActivity extends Activity {
         scroll = new ScrollView(this);
         root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(dp(16), dp(20), dp(16), dp(32));
+        root.setClipToPadding(false);
+        root.setClipChildren(false);
+        scroll.setFillViewport(true);
+        scroll.setVerticalScrollBarEnabled(false);
+        scroll.addOnLayoutChangeListener((v, l, t, r, bt, ol, ot, or, ob) -> { if (bt - t != ob - ot) v.post(this::fitStage); });
         scroll.addView(root);
         frame.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
         dock = new LinearLayout(this);
@@ -106,11 +110,12 @@ public class PhoneActivity extends Activity {
     private void colours() {
         int gi = Store.ground(this);
         int[] g = Look.ground(gi);
-        BG = g[0]; S1 = g[1]; S2 = g[2]; S3 = g[3]; EDGE = g[4]; T1 = g[5]; T2 = g[6]; T3 = g[7];
+        BG = g[0]; S1 = g[1]; S2 = g[2]; S3 = g[3]; EDGE = g[4]; T1 = g[5]; T2 = g[6]; T3 = g[7]; GRID = g[8]; GRID_STRONG = g[9];
         ACCENT = Look.key(gi);
         ON_ACCENT = Look.on(ACCENT);
         ACCENT_TEXT = Look.asText(ACCENT, S1);
         frame.setBackgroundColor(BG);
+        if (tab == RADIO || tab == MAPS) scroll.setBackgroundColor(BG); else scroll.setBackground(new Backdrop());
         getWindow().getDecorView().setBackgroundColor(BG);
         getWindow().setStatusBarColor(BG);
         getWindow().setNavigationBarColor(S1);
@@ -130,11 +135,14 @@ public class PhoneActivity extends Activity {
         for (int i = 0; i < TABS.length; i++) {
             final int idx = i;
             boolean on = i == tab;
-            TextView t = text(TABS[i].toUpperCase(Locale.ROOT), 17, on ? ON_ACCENT : T1, KEY);
+            TextView t = text(TABS[i], 13, on ? T1 : T2, MED);
             t.setGravity(Gravity.CENTER);
-            t.setMinHeight(dp(60));
+            t.setMinHeight(dp(72));
+            t.setPadding(0, dp(9), 0, dp(9));
             t.setSelected(on);
-            t.setBackground(new Key(on ? ACCENT : S1, 0));
+            t.setCompoundDrawablesWithIntrinsicBounds(null, new TabIcon(i, on ? ON_ACCENT : T2, on ? ACCENT : 0, getResources().getDisplayMetrics().density), null, null);
+            t.setCompoundDrawablePadding(dp(5));
+            t.setBackgroundColor(S1);
             t.setOnClickListener(v -> go(idx));
             bar.addView(t, new LinearLayout.LayoutParams(0, -2, 1));
         }
@@ -205,7 +213,7 @@ public class PhoneActivity extends Activity {
 
     private void tripCard() {
         if (trip == null) trip = Trip.load(this);
-        LinearLayout card = card("Your trip");
+        LinearLayout card = card(root.getChildCount() > 2 ? "Your trip" : null);
         if (trip.isEmpty()) {
             TextView t = text("Add your snow trip itinerary as an .ics file from your calendar or booking email. "
                     + "Each resort day shows live snow and weather, and you can load its map onto the watch.", 14, T2, REG);
@@ -342,16 +350,19 @@ public class PhoneActivity extends Activity {
         root.removeAllViews();
         tabs();
 
-        LinearLayout head = new LinearLayout(this);
-        head.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout names = new LinearLayout(this);
-        names.setOrientation(LinearLayout.VERTICAL);
-        names.addView(text("FROSTLINE", 32, T1, KEY));
-        TextView sub = text(watchName == null ? "No watch connected" : watchName + " connected" + (WatchUpdate.behind(this) ? " · update available" : ""), 14, T2, REG);
-        sub.setPadding(0, dp(2), 0, 0);
-        names.addView(sub);
-        head.addView(names, new LinearLayout.LayoutParams(0, -2, 1));
-        root.addView(head);
+        stage = null;
+        boolean full = tab == RADIO || tab == MAPS;                     // these two are a picture first, edge to edge
+        root.setPadding(dp(16), full ? 0 : dp(20), dp(16), dp(32));
+        if (!full) {
+            root.addView(over(text(TABS[tab].toUpperCase(Locale.ROOT), 38, T1, KEY)));
+            String sub = tab == TRIP ? trip == null || trip.isEmpty() ? "Snow and weather for every day" : "" : tab == DAYS ? "What you rode, ready for Slopes"
+                    : watchName == null ? "No watch connected" : watchName + " connected" + (WatchUpdate.behind(this) ? ", update available" : "");
+            if (!sub.isEmpty()) {
+                TextView u = over(text(sub, 15, T2, REG));
+                u.setPadding(0, dp(6), 0, 0);
+                root.addView(u);
+            }
+        }
 
         switch (tab) {
             case RADIO: if (shown) radio.show(root, dock); break;
@@ -360,6 +371,80 @@ public class PhoneActivity extends Activity {
             case SETUP: setupTab(typed); break;
             default: startCard(); tripCard();
         }
+    }
+
+    private View stage;                                    // the picture at the top of Radio and Maps
+
+    /** Edge to edge, and nearly as tall as the page: the next section peeks in below, so it is clear there is more. */
+    void stage(View v) {
+        stage = v;
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, tall());
+        lp.setMargins(-dp(16), 0, -dp(16), 0);
+        root.addView(v, lp);
+    }
+    private int tall() { return Math.max(dp(300), Math.round((scroll.getHeight() > 0 ? scroll.getHeight() : getResources().getDisplayMetrics().heightPixels * 0.62f) - (tab == RADIO && PhoneRadio.on == null ? 0 : dp(58)))); }
+    private void fitStage() {
+        if (stage == null || stage.getLayoutParams().height == tall()) return;
+        stage.getLayoutParams().height = tall();
+        stage.requestLayout();
+    }
+
+    /** Text that stands on the grid: a halo of the ground colour keeps the lines off it. */
+    TextView over(TextView t) { t.setShadowLayer(dp(7), 0, 0, BG); return t; }
+
+    private final class Backdrop extends android.graphics.drawable.Drawable {
+        private android.graphics.Bitmap b;
+        @Override public void draw(android.graphics.Canvas c) {
+            android.graphics.Rect r = getBounds();
+            if (r.isEmpty()) return;
+            int key = (BG * 31 + GRID) * 31 + r.width() * 7 + r.height();
+            if (still == null || stillKey != key) { still = GridStage.still(r.width(), r.height(), BG, GRID, GRID_STRONG, getResources().getDisplayMetrics().density); stillKey = key; }
+            c.drawBitmap(still, r.left, r.top, null);
+        }
+        @Override public void setAlpha(int a) { }
+        @Override public void setColorFilter(android.graphics.ColorFilter f) { }
+        @Override public int getOpacity() { return android.graphics.PixelFormat.OPAQUE; }
+    }
+    private static android.graphics.Bitmap still;
+    private static int stillKey;
+
+    /** One line in a card: what it is, and what it is set to. Lines are ruled off, not boxed. */
+    LinearLayout item(LinearLayout card, String name, String value, View.OnClickListener l) {
+        if (card.getChildCount() > 0 && "item".equals(card.getChildAt(card.getChildCount() - 1).getTag())) {
+            View line = new View(this);
+            line.setBackgroundColor(S3);
+            card.addView(line, new LinearLayout.LayoutParams(-1, Math.max(1, dp(1))));
+        }
+        if (card.getChildCount() == 0 && card.getPaddingTop() > 0) card.setPadding(card.getPaddingLeft(), dp(6), card.getPaddingRight(), dp(6));
+        LinearLayout r = new LinearLayout(this);
+        r.setTag("item");
+        r.setGravity(Gravity.CENTER_VERTICAL);
+        r.setMinimumHeight(dp(60));
+        r.setPadding(0, dp(12), 0, dp(12));
+        LinearLayout t = new LinearLayout(this);
+        t.setOrientation(LinearLayout.VERTICAL);
+        t.addView(text(name, 17, T1, MED));
+        if (value != null && !value.isEmpty()) {
+            TextView v = text(value, 14, T2, REG);
+            v.setLineSpacing(0, 1.25f);
+            v.setPadding(0, dp(4), 0, 0);
+            t.addView(v);
+        }
+        r.addView(t, new LinearLayout.LayoutParams(0, -2, 1));
+        if (l != null) {
+            r.setOnClickListener(l);
+            android.util.TypedValue x = new android.util.TypedValue();
+            getTheme().resolveAttribute(android.R.attr.selectableItemBackground, x, true);
+            r.setBackgroundResource(x.resourceId);
+        }
+        card.addView(r);
+        return r;
+    }
+    void item(LinearLayout card, String name, String value, String action, View.OnClickListener l) {
+        LinearLayout r = item(card, name, value, l);
+        TextView t = text(action, 16, ACCENT_TEXT, KEY);
+        t.setPadding(dp(16), dp(10), 0, dp(10));
+        r.addView(t);
     }
 
     /** The first things to do, in order, until they are done. Nothing here once everything is ready. */
@@ -373,28 +458,19 @@ public class PhoneActivity extends Activity {
         todo(card, told, "Invite your friends", "Android and Galaxy Watch friends get this app, iPhone friends use Zello", v -> { Store.sp(this).edit().putBoolean("told", true).apply(); go(SETUP); });
         TextView t = text("Last step: on every watch, open Menu, Group code, and type the same number.", 14, T2, REG);
         t.setLineSpacing(0, 1.3f);
-        t.setPadding(0, dp(14), 0, 0);
+        t.setPadding(0, dp(14), 0, dp(12));
         card.addView(t);
     }
 
     private void todo(LinearLayout card, boolean done, String what, String why, View.OnClickListener l) {
-        LinearLayout r = new LinearLayout(this);
-        r.setOrientation(LinearLayout.VERTICAL);
-        r.setPadding(dp(14), dp(11), dp(14), dp(15));
-        TextView a = text((done ? "\u2713  " : "") + what, 18, done ? T2 : T1, KEY), b = text(done ? "Done" : why, 13, T2, REG);
-        b.setPadding(0, dp(4), 0, 0);
-        r.addView(a);
-        r.addView(b);
-        r.setBackground(new Key(S2, dp(9)));
-        if (!done) r.setOnClickListener(l);
-        card.addView(r, gap(card.getChildCount() == 0 ? 0 : 8));
+        item(card, what, done ? "" : why, done ? "\u2713" : "GO", done ? null : l);
     }
 
     private void daysTab() {
         LinearLayout card;
         List<Store.Ride> rides = Store.rides(this);
         if (rides.isEmpty()) {
-            card = card("Day reports");
+            card = card(null);
             TextView t = text("Record a day on your watch: open the map and tap Record. When you stop, the day "
                     + "appears here, ready for Slopes.", 14, T2, REG);
             t.setLineSpacing(0, 1.3f);
@@ -402,15 +478,18 @@ public class PhoneActivity extends Activity {
         }
         boolean first = true;
         for (Store.Ride r : rides) {
-            dayCard(r, first ? "Day reports" : null);
+            dayCard(r, null);
             first = false;
         }
 
     }
 
     private void setupTab(String typed) {
-        LinearLayout card = card("Rider profile");
-        card.addView(label("Name"));
+        radio.settings(card("Radio"));
+        LinearLayout card = card("You");
+        TextView nl = label("Name");
+        nl.setPadding(0, 0, 0, dp(8));
+        card.addView(nl);
         nameField = new EditText(this);
         nameField.setSingleLine();
         nameField.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_WORDS);
@@ -619,11 +698,6 @@ public class PhoneActivity extends Activity {
         if (map == null) { map = new TrailMap(this); map.open(); } else if (map.stale()) map.open();
         if (map.getParent() != null) ((android.view.ViewGroup) map.getParent()).removeView(map);
         android.widget.FrameLayout f = new android.widget.FrameLayout(this);
-        f.setBackground(new Key(S1, dp(14)));
-        f.setClipToOutline(true);
-        f.setOutlineProvider(new android.view.ViewOutlineProvider() {
-            @Override public void getOutline(View v, android.graphics.Outline o) { o.setRoundRect(0, 0, v.getWidth(), v.getHeight(), dp(14)); }
-        });
         f.addView(map, new android.widget.FrameLayout.LayoutParams(-1, -1));
         TextView name = button(TrailMap.name().isEmpty() ? "Choose a resort" : TrailMap.name(), false, v -> {
             List<TrailMap.Pack> ps = TrailMap.packs(this);
@@ -644,15 +718,13 @@ public class PhoneActivity extends Activity {
         at = new android.widget.FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.END);
         at.setMargins(0, 0, dp(10), dp(10));
         f.addView(keys, at);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, Math.round(getResources().getDisplayMetrics().heightPixels * 0.62f));
-        lp.setMargins(0, dp(16), 0, 0);
-        root.addView(f, lp);
+        stage(f);
     }
 
     boolean light() { return Look.lum(BG) > 0.4; }
 
     private void mapsCard() {
-        LinearLayout card = card("Trail maps for the watch");
+        LinearLayout card = card("Maps for the watch");
         TextView t = text("The resorts below are already on your watch and need no signal. For any other resort, "
                 + "find it here at home and send it across.", 14, T2, REG);
         t.setLineSpacing(0, 1.3f);
@@ -727,27 +799,28 @@ public class PhoneActivity extends Activity {
             for (String[] f : found) resortRow(card, f[0], "Search result", f[1], f[2]);
         }
 
-        card.addView(label("Popular resorts"));
-        for (String[] r : RESORTS) resortRow(card, r[0], r[1] + " · built in", r[2], r[3]);
+        card.addView(label("Built in. Tap one to see it above"));
+        for (String[] r : RESORTS) resortRow(card, r[0], r[1] + ", built in", r[2], r[3]);
         TextView credit = text("Map data \u00a9 OpenStreetMap contributors. Terrain: Terrain Tiles, Mapzen and sources.", 12, T3, REG);
         credit.setPadding(0, dp(12), 0, 0);
         card.addView(credit);
     }
 
     private void resortRow(LinearLayout card, String name, String region, String lat, String lon) {
-        LinearLayout row = new LinearLayout(this);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(0, dp(6), 0, dp(6));
-        LinearLayout col = new LinearLayout(this);
-        col.setOrientation(LinearLayout.VERTICAL);
-        col.addView(text(name, 15, T1, REG));
-        TextView rg = text(region, 13, T3, REG);
-        rg.setPadding(0, dp(2), 0, 0);
-        col.addView(rg);
-        row.addView(col, new LinearLayout.LayoutParams(0, -2, 1));
-        TextView dl = button(region.endsWith("built in") ? "Send" : "Download", false, v -> download(name, Double.parseDouble(lat), Double.parseDouble(lon)));
-        row.addView(dl);
-        card.addView(row);
+        boolean here = region.endsWith("built in");
+        double la = Double.parseDouble(lat), lo = Double.parseDouble(lon);
+        LinearLayout r = item(card, name, region, !here ? null : v -> {
+            for (TrailMap.Pack k : TrailMap.packs(this)) if (k.name.equals(name)) map.open(k);
+            scroll.smoothScrollTo(0, 0);
+        });
+        TextView t = text(here ? "SEND" : "DOWNLOAD", 16, ACCENT_TEXT, KEY);
+        t.setGravity(Gravity.CENTER);
+        t.setMinHeight(dp(48));
+        t.setPadding(dp(18), 0, dp(2), 0);
+        t.setContentDescription((here ? "Send " : "Download ") + name + (here ? " to the watch" : ""));
+        t.setOnClickListener(v -> download(name, la, lo));
+        r.setPadding(0, dp(6), 0, dp(6));
+        r.addView(t);
     }
 
     private void download(String name, double lat, double lon) {
@@ -938,16 +1011,16 @@ msg = !r.haveRuns ? name + ": terrain sent, but the trail server is busy. Downlo
     /** A section card; header null = continues the section above. */
     LinearLayout card(String header) {
         if (header != null) {
-            TextView h = text(header.toUpperCase(Locale.ROOT), 22, T1, KEY);
-            h.setPadding(0, dp(24), 0, dp(8));
+            TextView h = over(text(header, 20, T1, MED));
+            h.setPadding(0, dp(28), 0, dp(10));
             root.addView(h);
         }
         LinearLayout c = new LinearLayout(this);
         c.setOrientation(LinearLayout.VERTICAL);
         c.setPadding(dp(16), dp(16), dp(16), dp(16));
-        c.setBackground(new Key(S1, dp(12)));
+        c.setBackground(new Key(S1, dp(16)));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
-        if (header == null) lp.setMargins(0, dp(12), 0, 0);
+        if (header == null) lp.setMargins(0, dp(root.getChildCount() <= 2 ? 24 : 12), 0, 0);
         root.addView(c, lp);
         return c;
     }

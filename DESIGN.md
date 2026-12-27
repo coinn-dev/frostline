@@ -14,7 +14,7 @@ real topography behind. Buttons, rows and panels are the same rounded cap (`Key`
 ## Layout
 - Radio: who / talk key / MAP and MENU. The touch zones are full-width bands, bigger than the keys.
 - Map: top block = speed or resort name, side keys = zoom, bottom block = record. Away from the resort the map centres on the resort.
-- Lists: small setting name, large value, 60dp minimum. Phone: five tabs, Radio, Trip, Maps, Days, Setup. On Radio the talk key stays above the tabs.
+- Lists: small setting name, large value, 60dp minimum. Phone: see below.
 
 ## Battery and motion
 - The talk screen moves only the ring of friends, at most 30 times a second, and only while it is open and a dot really moved. All else redraws on change.
@@ -70,3 +70,10 @@ real topography behind. Buttons, rows and panels are the same rounded cap (`Key`
 - Phone: `TrailMap` paints the same `.flp` packs on a background thread into one picture, half as large again as the view; gestures only move the picture. You, friends and the meeting point are drawn live.
 - Watch: the simple map has faint terrain and names. Keys hide after 5 s; the first touch only brings them back.
 - "On Skyline", "At Gondola Adam": the nearest named run or lift within 45 m.
+
+## Phone (4.8)
+- Radio is the watch's gravity grid at full size (`GridStage`). You are in the middle, up is where the phone points. Friends sit in their true direction, distance squeezed, and pull the grid towards them in their colour. The talker pulls hardest and the grid ripples. Out of range: a ring, a weak pull, no colour. It redraws only while something moves, and jumps instead of gliding when animations are off.
+- Quick messages and the talk key stay above the tabs, within reach of a thumb. Set-once settings live in Setup.
+- Radio and Maps are edge to edge; the next section peeks in below. Other tabs: large title, still grid behind (`GridStage.still`), text on it carries a halo.
+- Lists are ruled lines in one card (`item`), never boxes in boxes. Only things you press stand up as keys.
+- Tabs: drawn signs (`TabIcon`) with a word under each; the open one has a filled pill.

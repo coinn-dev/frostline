@@ -520,6 +520,10 @@ public final class PhoneRadio extends Service {
     int talkerColour() { return talker == 0 ? 0 : friend(talker, null).colour; }
     List<String> log() { synchronized (log) { return new ArrayList<>(log); } }
     long dataUsed() { return mail == null ? 0 : mail.usedToday(); }
+    /** Would anybody hear me now? */
+    boolean heard() { return watches != null && watches.count() > 0 || mail != null && mail.canTalk(); }
+    Location where() { return here; }
+    int talking() { return talker; }
     Note meetPoint() { return meet.active(now()); }
     boolean meeting() { return meet.active(now()) != null; }
     String meetText() {
