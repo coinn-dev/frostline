@@ -1,0 +1,57 @@
+plugins { id 'com.android.application' }
+
+def wearApkDir = "${buildDir}/generated/wearapk"
+
+android {
+    namespace 'com.frostline.radio'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'com.frostline.radio'
+        minSdk 29
+        targetSdk 35
+        versionCode 53
+        versionName '4.3'
+    }
+    // what the bundled watch app is, so the phone knows when the watch is behind
+    def wearGradle = file("${rootDir}/wear/build.gradle").text
+    defaultConfig.resValue 'integer', 'watch_version_code', (wearGradle =~ /versionCode (\d+)/)[0][1]
+    defaultConfig.resValue 'string', 'watch_version_name', (wearGradle =~ /versionName '([^']+)'/)[0][1]
+    // The release key is kept out of git. Without it, builds are signed with the debug key
+    // (fine for testing; to update an installed Frostline you need the original frostline.keystore).
+    def ks = rootProject.file('frostline.keystore')
+    signingConfigs {
+        frost {
+            if (ks.exists()) {
+                storeFile ks
+                storePassword 'frostline'; keyAlias 'frostline'; keyPassword 'frostline'
+            }
+        }
+    }
+    buildTypes {
+        debug { if (ks.exists()) signingConfig signingConfigs.frost }
+        release {
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt')
+            signingConfig ks.exists() ? signingConfigs.frost : signingConfigs.debug
+        }
+    }
+    sourceSets { main { assets.srcDirs += [wearApkDir] } }
+    androidResources { noCompress 'apk' }
+    sourceSets.main.assets.srcDirs += '../resorts'      // resort maps built into both apps
+    compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+    lint { checkReleaseBuilds false; abortOnError false }
+}
+
+dependencies {
+    implementation 'com.google.android.gms:play-services-wearable:19.0.0'
+}
+
+// Bundle the watch APK inside the phone app so the phone can hand it to the watch installer.
+tasks.register('copyWearApk', Copy) {
+    dependsOn ':wear:assembleRelease'
+    from("${rootDir}/wear/build/outputs/apk/release/wear-release.apk")
+    into(wearApkDir)
+    rename { 'frostline-watch.apk' }
+}
+tasks.named('preBuild').configure { dependsOn 'copyWearApk' }

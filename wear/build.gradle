@@ -1,0 +1,44 @@
+plugins { id 'com.android.application' }
+
+android {
+    namespace 'com.frostline.radio'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'com.frostline.radio'   // same id as the phone app = they can talk to each other
+        minSdk 30
+        targetSdk 35
+        versionCode 50
+        versionName '4.3'
+        // ./gradlew -Pdev=true builds the developer's own version, with the test broadcast
+        buildConfigField 'boolean', 'DEV', project.hasProperty('dev') ? 'true' : 'false'
+        if (project.hasProperty('dev')) versionNameSuffix ' dev'
+    }
+    buildFeatures { buildConfig true }
+    // The release key is kept out of git. Without it, builds are signed with the debug key
+    // (fine for testing; to update an installed Frostline you need the original frostline.keystore).
+    def ks = rootProject.file('frostline.keystore')
+    signingConfigs {
+        frost {
+            if (ks.exists()) {
+                storeFile ks
+                storePassword 'frostline'; keyAlias 'frostline'; keyPassword 'frostline'
+            }
+        }
+    }
+    buildTypes {
+        debug { if (ks.exists()) signingConfig signingConfigs.frost }
+        release {
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt')
+            signingConfig ks.exists() ? signingConfigs.frost : signingConfigs.debug
+        }
+    }
+    sourceSets.main.assets.srcDirs += '../resorts'      // resort maps built into both apps
+    compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+    lint { checkReleaseBuilds false; abortOnError false }
+}
+
+dependencies {
+    implementation 'com.google.android.gms:play-services-wearable:19.0.0'
+}

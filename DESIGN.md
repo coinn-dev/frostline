@@ -1,0 +1,48 @@
+# Frostline design system: field equipment
+
+**World:** a field radio lying on a contour map. One rounded key on its base (the only big thing on screen), monospace radio codes,
+real topography behind. Buttons, rows and panels are the same rounded cap (`Key`). On air the key turns red and sits down.
+
+## Colour (`Look`, shared by watch and phone)
+- The rider picks a main colour (8) and a background (5: black, graphite, olive, navy, light). The talk button can have its own.
+- Text on any fill is black or white, whichever contrasts more. Accent text is darkened on light until it reaches 4.5:1.
+- Night: red on black, talk block dim until you transmit. On air is always red; an incoming call fills the block with the caller's colour.
+
+## Type
+- Condensed bold capitals on keys, monospace for codes (NET, CH, RX, callsigns, clock);
+
+## Layout
+- Radio: who / talk key / MAP and MENU. The touch zones are full-width bands, bigger than the keys.
+- Map: top block = speed or resort name, side keys = zoom, bottom block = record. Away from the resort the map centres on the resort.
+- Lists: small setting name, large value, 60dp minimum. Phone: four tabs, Trip, Maps, Days, Setup.
+
+## Battery and motion
+- No animation. The radio redraws on state change; while talking, once a second for the clock.
+- Maximum saving mode: low-power Bluetooth from the start, rare rescans, GPS every 5 s, positions every 30 s.
+
+## Terrain map packs
+- Built on the phone: OSM runs/lifts, 128 x 128 heights (Terrain Tiles, fallback Open-Meteo), 20 m contours.
+- Watch shades from the background colour to the main colour, lit from the north-west. One cached bitmap.
+- The watch reports what it has stored (`/packs`), and collects missed maps each time the map opens.
+- 14 resorts ship inside both apps (`resorts/packs`). Map data (c) OpenStreetMap contributors, ODbL.
+- Layers: shading, forest, water, contours (100 m labelled), creeks, roads, buildings, runs with downhill arrows, lifts with towers, names, peaks.
+  All of it is one cached bitmap; only you, friends, your track and the plates are drawn live.
+
+## Voice
+- Send: wind high-pass, NoiseCut (spectral suppression), Loud (levelling), codec. Receive: Loud (presence, levelling, limiter), full watch volume.
+
+## Find
+- One arrow, one distance. Screen fills with the main colour and the wrist clicks when you face them. Inside GPS error it says "Close by" instead of pointing.
+- Opening it sends T_FIND to that friend; their watch answers with a position every 4 s for 35 s, only if they share position.
+
+## Map detail
+- Simple (default): runs, lifts, main roads, 100 m contours, six names at most. Full adds the rest.
+
+## Updates
+- The phone app carries the watch app and sends it as `/update`; the watch stores it and shows "Update to x" in the Menu. Nothing installs until it is tapped.
+- Android only accepts it if signed with the same key. The PC installer grants the install permission once.
+
+## Zello bridge
+- `Bridge` adds Zello friends to the mesh as riders with negative ids. Nothing from a negative id goes back to Zello, and calls between two Galaxy riders never leave the mesh.
+- Beacon `T_BRIDGE` every 8 s: the lowest id that is online bridges, others stand by.
+- The private key stays encrypted on the phone; the watch gets a 30-day token, renewed over `/askzello`.

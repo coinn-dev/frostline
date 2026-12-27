@@ -1,0 +1,309 @@
+package com.frostline.radio;
+
+import android.content.Context;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.location.Location;
+import android.os.SystemClock;
+import android.view.HapticFeedbackConstants;
+import android.view.MotionEvent;
+import android.view.View;
+
+import java.util.Locale;
+
+/**
+ * The radio: one big orange key standing on a contour map.
+ *   top band     channel, then who you talk to (tap to change)
+ *   middle band  talk: press anywhere across the whole band, not just the key
+ *   bottom band  MAP and MENU
+ * The bezel (or touch bezel) changes channel.
+ */
+public class RadioFaceView extends View {
+
+    public interface Callbacks {
+        void onPttDown();
+        void onPttUp();
+        void onChannelDelta(int delta);
+        void onOff();
+        void onMap();
+        void onSettings();
+        void onTalkTo();
+    }
+
+    private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private Callbacks cb;
+
+    private int talk = Ui.ACCENT;
+    private float sizeF = 0.58f;
+    private String label = "Hold to talk";
+    private long maxTalkMs = 120_000;
+
+    private RadioService.Snapshot s;
+    private int channel = 1;
+    private String status = "Starting";
+    private boolean pressed;
+    private int keyDown;          // 1 = map, 2 = menu, while a finger is on it
+
+    private float cx, cy, R, topEdge, bottomEdge;
+
+    public RadioFaceView(Context c) {
+        super(c);
+        setHapticFeedbackEnabled(true);
+        applyPrefs(c);
+    }
+
+    public void setCallbacks(Callbacks cb) { this.cb = cb; }
+
+    public void applyPrefs(Context c) {
+        Ui.load(c);
+        talk = Ui.talkColor(c);
+        sizeF = Prefs.SIZE_F[Prefs.get(c, Prefs.SIZE)];
+        label = Prefs.label(c);
+        maxTalkMs = Prefs.maxTalkMs(c);
+        channel = Prefs.get(c, Prefs.CH);
+        invalidate();
+    }
+
+    public void setChannel(int ch) { channel = ch; invalidate(); }
+
+    public void setStatus(String st) { status = st; invalidate(); }
+
+    public void setSnapshot(RadioService.Snapshot n) {
+        boolean same = same(s, n);                          // the radio reports often; redraw only when something on screen changed
+        s = n;
+        status = n.status;
+        channel = n.channel;
+        if (!same) invalidate();
+    }
+
+    static boolean same(RadioService.Snapshot a, RadioService.Snapshot b) {
+        return a != null && a.channel == b.channel && a.state == b.state && a.standby == b.standby && a.coded == b.coded && (a.peers > 0) == (b.peers > 0) && a.zello == b.zello && a.tx == b.tx && a.rx == b.rx
+                && a.rxColor == b.rxColor && a.rxId == b.rxId && a.rxPrivate == b.rxPrivate && a.tracking == b.tracking && a.replying == b.replying
+                && a.targeted == b.targeted && a.txStartAt == b.txStartAt && java.util.Objects.equals(a.rxName, b.rxName)
+                && java.util.Objects.equals(a.targetName, b.targetName) && java.util.Arrays.equals(a.people, b.people);
+    }
+
+    private String clock = "";
+    private long clockMinute = -1;
+
+    private String clock() {                                 // worked out once a minute, not once a frame
+        long m = System.currentTimeMillis() / 60_000;
+        if (m != clockMinute) {
+            clockMinute = m;
+            clock = android.text.format.DateFormat.getTimeFormat(getContext()).format(new java.util.Date()).replaceAll("[^0-9:]", "");
+        }
+        return clock;
+    }
+
+    public void reject() { performHapticFeedback(HapticFeedbackConstants.REJECT); }
+
+    @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
+        cx = w / 2f;
+        cy = h / 2f;
+        R = Math.min(w, h) / 2f;
+    }
+
+    /** "340° · 420 m" to the caller, if both positions are known. */
+    private String fix(int id) {
+        RadioService svc = RadioService.get();
+        if (svc == null) return null;
+        Location me = svc.myFix();
+        RadioService.Friend f = svc.friendById(id);
+        if (me == null || f == null || Double.isNaN(f.lat) || System.currentTimeMillis() - f.posTime > 5 * 60_000L) return null;
+        return Ui.brg(Ui.bearing(me.getLatitude(), me.getLongitude(), f.lat, f.lon)) + " · "
+                + Ui.dist(Ui.meters(me.getLatitude(), me.getLongitude(), f.lat, f.lon));
+    }
+
+    @Override protected void onDraw(Canvas c) {
+        float kh = R * (0.20f + sizeF * 0.40f), hw = kh * 1.50f, depth = R * 0.10f;        // the key: as big as the round glass allows
+        float ky = cy + R * 0.005f;
+        topEdge = ky - kh - R * 0.03f;
+        bottomEdge = ky + kh + R * 0.11f;
+        android.graphics.Bitmap bd = Ui.backdrop(getWidth(), getHeight());
+        if (bd != null) c.drawBitmap(bd, 0, 0, null); else c.drawColor(Ui.BG);
+        long now = SystemClock.uptimeMillis();
+        boolean linked = s != null && s.peers > 0, tx = s != null && s.tx, rx = s != null && s.rx;
+
+        // ---- top: net and channel, then who the next press talks to
+        p.setStyle(Paint.Style.FILL);                       // a cleared label, like the printed one on a cutting mat
+        p.setColor(Ui.BG);
+        float ph = 0.56f, lw = linked && s.targeted ? 0.66f : 0.46f;
+        c.drawRoundRect(cx - R * lw, cy - R * 1.1f, cx + R * lw, cy - R * ph, R * 0.05f, R * 0.05f, p);
+        halo(c, clock() + (channel != 1 ? " · " + Ui.ch(channel) : "") + (s != null && s.zello == 2 ? " · ZELLO" : ""), cx, cy - R * 0.855f, R * 0.085f, Ui.T1, Ui.MONO_B, R * 0.92f);
+        String to = !linked ? s == null || s.state == RadioService.OFF ? "RADIO OFF" : s.standby ? "OUT OF RANGE" : "NO FRIENDS YET" : s.replying ? "↩ " + Ui.call(s.targetName) : "→ " + (s.targeted ? Ui.call(s.targetName) : "ALL");
+        float y2 = cy - R * 0.69f;
+        float w = halo(c, to, cx, y2, R * 0.15f, keyDown == 3 || (linked && s.replying) ? Ui.ACCENT_TEXT : linked ? Ui.T1 : Ui.T2, Ui.MONO_B, R * 1.05f);
+        if (linked) {
+            Ui.chevron(c, p, cx + w / 2 + R * 0.09f, y2 + R * 0.01f, R * 0.10f, Ui.T2, 0);
+            if (s.targeted) Ui.lock(c, p, cx - w / 2 - R * 0.08f, y2, R * 0.08f, Ui.T2);
+        }
+        if (linked) people(c, rx ? s.rxId : 0);
+
+        // ---- the talk key
+        long talked = tx ? Math.max(0, now - s.txStartAt) : 0;
+        int fill = rx ? Ui.tint(Prefs.COLORS[Math.floorMod(s.rxColor, Prefs.COLORS.length)]) : tx ? (Ui.redKey && talk == Ui.ACCENT ? Ui.T1 : Ui.LIVE) : linked ? talk : Ui.S2;
+        boolean down = pressed || tx;
+        float l = cx - hw, r = cx + hw, t = ky - kh, b = ky + kh + depth, k = R * 0.12f, m = R * 0.05f;
+        float sink = Key.plate(c, p, l, t, r, b, k, depth, fill, down);
+        if (Look.contrast(fill, Ui.BG) < 1.9) {               // a cap close to the background gets an outline
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeWidth(R * 0.014f);
+            p.setColor(Ui.T1);
+            c.drawRoundRect(l, t + sink, r, b - depth + sink, k, k, p);
+        }
+        int on = Ui.onColor(fill);
+        p.setStyle(Paint.Style.FILL);                      // a shallow flat dish for the finger
+        p.setColor(Look.mix(fill, on == 0xFFFFFFFF ? 0xFFFFFFFF : 0xFF000000, down ? 0.03f : 0.055f));
+        c.drawRoundRect(l + m, t + m + sink, r - m, b - depth - m + sink, k * 0.72f, k * 0.72f, p);
+        float mid = ky + sink, inner = (hw - m) * 1.80f;
+        String tag, main, second = null, sub = null;
+        boolean mono = false;
+        if (rx) {
+            tag = s.rxPrivate ? "ONLY TO YOU" : "TALKING";
+            main = Ui.call(s.rxName);
+            sub = fix(s.rxId);
+        } else if (tx) {
+            long secs = talked / 1000;
+            tag = "ON AIR";
+            main = String.format(Locale.US, "%02d:%02d", secs / 60, secs % 60);
+            sub = "→ " + (s.targeted || s.replying ? Ui.call(s.targetName) : "ALL");
+            mono = true;
+        } else if (!linked) {
+            boolean off = s == null || s.state == RadioService.OFF;
+            tag = "";
+            main = off ? "TAP TO" : "LOOKING";
+            second = off ? "START" : null;
+            if (!off) sub = s.standby ? "They join when close" : "Friends open Frostline too";
+        } else {
+            tag = s.replying ? "REPLY" : s.targeted ? "PRIVATE" : "";
+            main = label.toUpperCase(Locale.ROOT);
+            int cut = main.lastIndexOf(' ');
+            if (main.length() > 9 && cut > 0) { second = main.substring(cut + 1); main = main.substring(0, cut); }
+        }
+        int soft = Look.mix(on, fill, 0.22f);
+        if (!tag.isEmpty()) Ui.text(c, p, tag, cx, mid - kh * 0.70f, R * 0.075f, soft, Ui.MONO_B, inner);
+        if (second != null) {
+            Ui.text(c, p, main, cx, mid - kh * 0.30f, kh * 0.42f, on, Ui.KEY, inner);
+            Ui.text(c, p, second, cx, mid + kh * 0.33f, kh * 0.92f, on, Ui.KEY, inner);
+        } else {
+            Ui.text(c, p, main, cx, mid + (sub == null ? kh * 0.08f : -kh * 0.02f), kh * 0.74f, on, mono ? Ui.MONO_B : Ui.KEY, inner);
+        }
+        if (sub != null) Ui.text(c, p, sub, cx, mid + kh * 0.56f, R * 0.095f, soft, Ui.MED, inner);
+        if (tx) {
+            if (maxTalkMs > 0) {                           // time used
+                float x0 = l + m * 2.2f, x1 = r - m * 2.2f, y = b - depth - m * 1.9f + sink;
+                p.setStyle(Paint.Style.STROKE);
+                p.setStrokeWidth(R * 0.022f);
+                p.setColor(Look.mix(fill, on, 0.25f));
+                c.drawLine(x0, y, x1, y, p);
+                p.setColor(on);
+                c.drawLine(x0, y, x0 + (x1 - x0) * Math.min(1f, talked / (float) maxTalkMs), y, p);
+            }
+            postInvalidateDelayed(1000 - (talked % 1000));   // the only redraw timer: the talk clock
+        }
+
+        // ---- bottom: two keys
+        float by = cy + R * 0.735f, bh = R * 0.15f, bw = R * 0.46f, gap = R * 0.025f;
+        small(c, cx - gap - bw, by - bh, cx - gap, by + bh, "MAP", s != null && s.tracking, keyDown == 1);
+        small(c, cx + gap, by - bh, cx + gap + bw, by + bh, "MENU", false, keyDown == 2);
+    }
+
+    /**
+     * Everyone in the group, round the edge of the watch. A filled dot is right here; a ring is reached through a friend.
+     * Whoever is talking grows. Ten fit; after that the last one counts the rest.
+     */
+    private void people(Canvas c, int talking) {
+        RadioService.Person[] ps = s.people;
+        int n = Math.min(ps.length, 10), more = ps.length - n;
+        int right = (n + 1) / 2, left = n / 2;
+        for (int i = 0; i < n; i++) {
+            boolean r = i % 2 == 0;
+            int side = r ? right : left, k = i / 2;
+            double a = Math.toRadians((r ? 90 : 270) + ((k - (side - 1) / 2f) * 16.5f + 1) * (r ? 1 : -1));
+            float x = cx + (float) Math.sin(a) * R * 0.87f, y = cy - (float) Math.cos(a) * R * 0.87f;
+            boolean last = more > 0 && i == n - 1;
+            Ui.person(c, p, x, y, R * (ps[i].id == talking && talking != 0 ? 0.112f : 0.086f), last ? Ui.S3 : Ui.tint(Prefs.COLORS[Math.floorMod(ps[i].color, Prefs.COLORS.length)]),
+                    last ? "+" + (more + 1) : ps[i].initial, last || ps[i].near);
+        }
+    }
+
+    /** Text over the map lines: a soft edge in the background colour keeps it readable. */
+    private float halo(Canvas c, String t, float x, float y, float size, int color, android.graphics.Typeface tf, float maxW) {
+        p.setTypeface(tf);
+        p.setTextSize(size);
+        p.setTextAlign(Paint.Align.CENTER);
+        float w = p.measureText(t);
+        if (w > maxW) p.setTextSize(size * maxW / w);
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeJoin(Paint.Join.ROUND);
+        p.setStrokeWidth(R * 0.035f);
+        p.setColor(Ui.BG);
+        c.drawText(t, x, y + p.getTextSize() * 0.35f, p);
+        return Ui.text(c, p, t, x, y, size, color, tf, maxW);
+    }
+
+    private void small(Canvas c, float l, float t, float r, float b, String legend, boolean live, boolean down) {
+        float d = R * 0.055f, sink = Key.plate(c, p, l, t, r, b, R * 0.07f, d, Ui.S2, down);
+        float y = (t + b - d) / 2 + sink, x = (l + r) / 2 + (live ? R * 0.03f : 0);
+        float w = Ui.text(c, p, legend, x, y, R * 0.135f, Ui.T1, Ui.KEY, 0);
+        if (live) {
+            p.setStyle(Paint.Style.FILL);
+            p.setColor(Ui.LIVE);
+            c.drawCircle(x - w / 2 - R * 0.05f, y, R * 0.024f, p);
+        }
+    }
+    private final android.content.BroadcastReceiver minute = new android.content.BroadcastReceiver() {
+        @Override public void onReceive(Context c, android.content.Intent i) { invalidate(); }
+    };
+
+    @Override protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        getContext().registerReceiver(minute, new android.content.IntentFilter(android.content.Intent.ACTION_TIME_TICK));     // system tick, once a minute
+    }
+
+    @Override protected void onDetachedFromWindow() {
+        getContext().unregisterReceiver(minute);
+        super.onDetachedFromWindow();
+    }
+
+    @Override public boolean onTouchEvent(MotionEvent e) {
+        if (cb == null) return true;
+        float y = e.getY(), x = e.getX();
+        switch (e.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN:
+                if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
+                if (y < topEdge) {                                    // whole top band
+                    keyDown = 3;
+                    performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+                    invalidate();
+                } else if (y > bottomEdge) {                          // whole bottom band, split in two
+                    keyDown = x < cx ? 1 : 2;
+                    performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+                    invalidate();
+                } else {                                              // whole middle band = talk
+                    pressed = true;
+                    cb.onPttDown();
+                    invalidate();
+                }
+                return true;
+            case MotionEvent.ACTION_UP:
+                if (keyDown != 0) {
+                    int k = keyDown;
+                    keyDown = 0;
+                    invalidate();
+                    if (k == 1) cb.onMap(); else if (k == 2) cb.onSettings(); else cb.onTalkTo();
+                }
+                // fall through
+            case MotionEvent.ACTION_CANCEL:
+                keyDown = 0;
+                if (pressed) {
+                    pressed = false;
+                    cb.onPttUp();
+                    invalidate();
+                }
+                return true;
+            default:
+                return true;
+        }
+    }
+}

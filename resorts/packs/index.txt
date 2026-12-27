@@ -1,0 +1,26 @@
+thredbo.flp|Thredbo|-36.4925|148.2803|114|16
+perisher.flp|Perisher|-36.3950|148.3999|223|46
+charlotte-pass.flp|Charlotte Pass|-36.4082|148.3375|68|5
+selwyn-snow-resort.flp|Selwyn Snow Resort|-35.9040|148.4520|30|8
+falls-creek.flp|Falls Creek|-36.8650|147.2810|79|15
+mt-hotham.flp|Mt Hotham|-36.9857|147.1203|124|16
+mt-buller.flp|Mt Buller|-37.1460|146.4430|104|21
+mt-baw-baw.flp|Mt Baw Baw|-37.8400|146.2680|23|8
+coronet-peak.flp|Coronet Peak|-44.9200|168.7350|47|8
+the-remarkables.flp|The Remarkables|-45.0540|168.8130|39|7
+cardrona.flp|Cardrona|-44.8657|168.9457|77|10
+mt-hutt.flp|Mt Hutt|-43.4921|171.5356|47|5
+niseko-grand-hirafu.flp|Niseko Grand Hirafu|42.8739|140.6822|192|33
+hakuba-happo-one.flp|Hakuba Happo-one|36.6980|137.8340|112|48
+hakuba-goryu-and-47.flp|Hakuba Goryu and 47|36.6643|137.8205|84|39
+hakuba-tsugaike.flp|Hakuba Tsugaike|36.7469|137.8539|110|41
+rusutsu.flp|Rusutsu|42.7313|140.9147|38|18
+kiroro.flp|Kiroro|43.0628|141.0057|44|10
+furano.flp|Furano|43.3332|142.3396|65|10
+tomamu.flp|Tomamu|43.0717|142.6165|38|9
+nozawa-onsen.flp|Nozawa Onsen|36.9167|138.4575|74|19
+shiga-kogen.flp|Shiga Kogen|36.7146|138.4930|190|45
+myoko-akakura.flp|Myoko Akakura|36.8817|138.1481|88|37
+zao-onsen.flp|Zao Onsen|38.1504|140.4033|101|42
+naeba.flp|Naeba|36.7936|138.7712|31|15
+sapporo-teine.flp|Sapporo Teine|43.0867|141.2043|21|12

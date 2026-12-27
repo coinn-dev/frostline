@@ -1,0 +1,930 @@
+package com.frostline.radio;
+
+import android.Manifest;
+import android.app.Activity;
+import android.content.ActivityNotFoundException;
+import android.content.ComponentName;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.text.InputType;
+import android.text.format.DateFormat;
+import android.view.Gravity;
+import android.view.View;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import java.io.InputStream;
+import java.util.List;
+import java.util.Locale;
+
+/** Frostline on the phone: your rider profile, your days (to Slopes), and installing the watch app. */
+public class PhoneActivity extends Activity {
+
+    static final String EXTRA_SLOPES = "slopes";
+    private static final String GPX = "application/gpx+xml";
+
+    // the rider's colours, shared with the watch (see Look)
+    private int BG, S1, S2, S3, EDGE, T1, T2, T3, ACCENT, ON_ACCENT, ACCENT_TEXT;
+    private static final Typeface KEY = Typeface.create("sans-serif-condensed", Typeface.BOLD);
+    private static final Typeface REG = Typeface.create("sans-serif", Typeface.NORMAL);
+    private static final Typeface MED = Typeface.create("sans-serif-medium", Typeface.NORMAL);
+
+    private static final String[] TABS = {"Trip", "Maps", "Days", "Setup"};
+    private int tab;
+    private ScrollView scroll;
+    private LinearLayout frame, bar;
+    private String watchName;                         // null = not connected
+    private final android.content.SharedPreferences.OnSharedPreferenceChangeListener onStore = (p, k) -> {
+        // the watch confirmed a map, or its colours changed
+        if ("watchPacks".equals(k) || "accent".equals(k) || "ground".equals(k) || "watchVc".equals(k) || "watchWaiting".equals(k) || "updateSent".equals(k) || "zState".equals(k) || "zKey".equals(k)) runOnUiThread(this::build);
+    };
+    private LinearLayout root;
+    private EditText nameField;
+    private int pickColor, pickSport;
+
+    @Override protected void onCreate(Bundle b) {
+        super.onCreate(b);
+        frame = new LinearLayout(this);
+        frame.setOrientation(LinearLayout.VERTICAL);
+        scroll = new ScrollView(this);
+        root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(dp(16), dp(20), dp(16), dp(32));
+        scroll.addView(root);
+        frame.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        bar = new LinearLayout(this);
+        frame.addView(bar, new LinearLayout.LayoutParams(-1, -2));
+        frame.setOnApplyWindowInsetsListener((v, in) -> {      // Android 15 draws behind the system bars
+            v.setPadding(in.getSystemWindowInsetLeft(), in.getSystemWindowInsetTop(), in.getSystemWindowInsetRight(), in.getSystemWindowInsetBottom());
+            return in.consumeSystemWindowInsets();
+        });
+        setContentView(frame);
+        tab = Store.sp(this).getInt("tab", 0);
+        if (Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 1);
+        pickColor = Store.color(this);
+        pickSport = Store.sport(this);
+    }
+
+    @Override protected void onStart() {
+        super.onStart();
+        Store.sp(this).registerOnSharedPreferenceChangeListener(onStore);
+        com.google.android.gms.wearable.Wearable.getNodeClient(this).getConnectedNodes().addOnSuccessListener(ns -> {
+            watchName = ns.isEmpty() ? null : ns.get(0).getDisplayName();
+            build();
+        });
+    }
+
+    @Override protected void onStop() {
+        Store.sp(this).unregisterOnSharedPreferenceChangeListener(onStore);
+        super.onStop();
+    }
+
+    private void colours() {
+        int gi = Store.ground(this);
+        int[] g = Look.ground(gi);
+        BG = g[0]; S1 = g[1]; S2 = g[2]; S3 = g[3]; EDGE = g[4]; T1 = g[5]; T2 = g[6]; T3 = g[7];
+        ACCENT = Look.key(gi);
+        ON_ACCENT = Look.on(ACCENT);
+        ACCENT_TEXT = Look.asText(ACCENT, S1);
+        frame.setBackgroundColor(BG);
+        getWindow().getDecorView().setBackgroundColor(BG);
+        getWindow().setStatusBarColor(BG);
+        getWindow().setNavigationBarColor(S1);
+        getWindow().getDecorView().setSystemUiVisibility(Look.isLight(gi)
+                ? View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR : 0);
+    }
+
+    private void go(int t) {
+        tab = t;
+        Store.sp(this).edit().putInt("tab", t).apply();
+        build();
+        scroll.scrollTo(0, 0);
+    }
+
+    private void tabs() {
+        bar.removeAllViews();
+        for (int i = 0; i < TABS.length; i++) {
+            final int idx = i;
+            boolean on = i == tab;
+            TextView t = text(TABS[i].toUpperCase(Locale.ROOT), 18, on ? ON_ACCENT : T1, KEY);
+            t.setGravity(Gravity.CENTER);
+            t.setMinHeight(dp(60));
+            t.setSelected(on);
+            t.setBackground(new Key(on ? ACCENT : S1, 0));
+            t.setOnClickListener(v -> go(idx));
+            bar.addView(t, new LinearLayout.LayoutParams(0, -2, 1));
+        }
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        if (getIntent() != null && !getIntent().getBooleanExtra("taken", false)) {
+            getIntent().putExtra("taken", true);
+            takeItinerary(getIntent());
+        }
+        build();
+        // conditions older than 3 hours refresh themselves when you open the app
+        if (trip != null && !trip.isEmpty() && System.currentTimeMillis() - Store.sp(this).getLong("tripAt", 0) > 3 * 3600_000L) refreshTrip();
+        if (getIntent().getBooleanExtra(EXTRA_SLOPES, false)) {
+            getIntent().removeExtra(EXTRA_SLOPES);
+            List<Store.Ride> r = Store.rides(this);
+            if (!r.isEmpty()) sendToSlopes(r.get(0).uri);
+        }
+    }
+
+    @Override protected void onNewIntent(Intent i) { super.onNewIntent(i); setIntent(i); takeItinerary(i); }
+
+    // ------------------------------------------------------------ trip itinerary
+
+    private static final int PICK_ICS = 7;
+    private List<Trip.Day> trip;
+    private boolean refreshing;
+
+    private void takeItinerary(Intent i) {
+        if (i == null) return;
+        Uri u = null;
+        if (Intent.ACTION_VIEW.equals(i.getAction())) u = i.getData();
+        else if (Intent.ACTION_SEND.equals(i.getAction())) u = i.getParcelableExtra(Intent.EXTRA_STREAM);
+        if (u != null) importIcs(u);
+    }
+
+    @Override protected void onActivityResult(int req, int res, Intent data) {
+        super.onActivityResult(req, res, data);
+        if (req == PICK_ICS && res == RESULT_OK && data != null && data.getData() != null) importIcs(data.getData());
+    }
+
+    private void importIcs(Uri u) {
+        try (InputStream in = getContentResolver().openInputStream(u)) {
+            if (in == null) throw new java.io.IOException();
+            List<Trip.Day> d = Trip.parse(in);
+            if (d.isEmpty()) { Toast.makeText(this, "No events found in that file", Toast.LENGTH_LONG).show(); return; }
+            trip = d;
+            Trip.save(this, trip);
+            go(0);
+            refreshTrip();
+        } catch (Exception e) {
+            Toast.makeText(this, "Couldn't read that file. Export your itinerary as .ics", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void refreshTrip() {
+        if (refreshing || trip == null || trip.isEmpty()) return;
+        refreshing = true;
+        build();
+        final List<Trip.Day> t = trip;
+        new Thread(() -> {
+            Trip.refresh(t);
+            Trip.save(this, t);
+            runOnUiThread(() -> { refreshing = false; build(); });
+        }).start();
+    }
+
+    private void tripCard() {
+        if (trip == null) trip = Trip.load(this);
+        LinearLayout card = card("Your trip");
+        if (trip.isEmpty()) {
+            TextView t = text("Add your snow trip itinerary as an .ics file from your calendar or booking email. "
+                    + "Each resort day shows live snow and weather, and you can load its map onto the watch.", 14, T2, REG);
+            t.setLineSpacing(0, 1.3f);
+            card.addView(t);
+        }
+        long updated = Store.sp(this).getLong("tripAt", 0);
+        if (!trip.isEmpty()) {
+            TextView u = text(refreshing ? "Updating conditions…" : "Conditions from " + DateFormat.format("EEE h:mm a", updated)
+                    + " · Open-Meteo", 12, refreshing ? ACCENT_TEXT : T3, MED);
+            u.setPadding(0, 0, 0, dp(4));
+            card.addView(u);
+        }
+        if (!trip.isEmpty()) tripHero(card);
+        for (Trip.Day d : trip) tripDay(card, d);
+        LinearLayout acts = new LinearLayout(this);
+        acts.addView(button(trip.isEmpty() ? "Import itinerary (.ics)" : "Import new", trip.isEmpty(), v -> {
+            Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+                    .putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"text/calendar", "text/plain", "application/octet-stream"});
+            startActivityForResult(pick, PICK_ICS);
+        }), new LinearLayout.LayoutParams(0, -2, 1));
+        if (!trip.isEmpty()) {
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1);
+            lp.setMargins(dp(8), 0, 0, 0);
+            acts.addView(button("Refresh", true, v -> refreshTrip()), lp);
+        }
+        card.addView(acts, gap(16));
+    }
+
+    /** The overview: the trip's headline numbers, very large, in orange. */
+    private void tripHero(LinearLayout card) {
+        int days = 0;
+        double snow = 0, base = Double.NaN, cold = Double.NaN;
+        java.util.Set<String> resorts = new java.util.HashSet<>();
+        for (Trip.Day d : trip) {
+            if (d.resort == null) continue;
+            days++;
+            resorts.add(d.resort);
+            if (!Double.isNaN(d.snowCm)) snow += d.snowCm;
+            if (!Double.isNaN(d.depthCm)) base = Double.isNaN(base) ? d.depthCm : Math.max(base, d.depthCm);
+            if (!Double.isNaN(d.tMin)) cold = Double.isNaN(cold) ? d.tMin : Math.min(cold, d.tMin);
+        }
+        String[][] big = {
+                {String.valueOf(days), days == 1 ? "day on snow" : "days on snow"},
+                {"+" + Math.round(snow), "cm new snow forecast"},
+                {Double.isNaN(base) ? "–" : String.valueOf(Math.round(base)), "cm deepest base"},
+                {Double.isNaN(cold) ? "–" : Math.round(cold) + "°", "coldest morning"},
+        };
+        Typeface display = KEY;
+        android.widget.GridLayout grid = new android.widget.GridLayout(this);
+        grid.setColumnCount(2);
+        for (String[] b : big) {
+            LinearLayout cell = new LinearLayout(this);
+            cell.setOrientation(LinearLayout.VERTICAL);
+            cell.setPadding(0, dp(8), dp(8), dp(12));
+            TextView n = text(b[0], 56, ACCENT_TEXT, display);
+            n.setLetterSpacing(-0.02f);
+            n.setIncludeFontPadding(false);
+            cell.addView(n);
+            TextView l = text(b[1], 13, T2, REG);
+            l.setPadding(dp(2), dp(2), 0, 0);
+            cell.addView(l);
+            android.widget.GridLayout.LayoutParams lp = new android.widget.GridLayout.LayoutParams(
+                    android.widget.GridLayout.spec(android.widget.GridLayout.UNDEFINED, 1f),
+                    android.widget.GridLayout.spec(android.widget.GridLayout.UNDEFINED, 1f));
+            lp.width = 0;
+            grid.addView(cell, lp);
+        }
+        card.addView(grid);
+        if (!resorts.isEmpty()) {
+            TextView r = text(String.join(" · ", resorts).toUpperCase(Locale.ROOT), 13, T2, MED);
+            r.setPadding(0, 0, 0, dp(4));
+            card.addView(r);
+        }
+    }
+
+    private void tripDay(LinearLayout card, Trip.Day d) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(0, dp(14), 0, dp(6));
+        LinearLayout top = new LinearLayout(this);
+        top.setGravity(Gravity.BOTTOM);
+        top.addView(text(DateFormat.format("EEE d MMM", d.start).toString(), 15, T1, MED), new LinearLayout.LayoutParams(0, -2, 1));
+        if (d.resort != null) top.addView(text(d.resort.toUpperCase(Locale.ROOT), 13, ACCENT_TEXT, MED));
+        box.addView(top);
+        String what = d.title == null ? "" : d.title;
+        TextView w = text(what, 13, T2, REG);
+        w.setPadding(0, dp(2), 0, 0);
+        box.addView(w);
+        if (!Double.isNaN(d.tMax)) {
+            LinearLayout stats = new LinearLayout(this);
+            stats.setPadding(0, dp(10), 0, 0);
+            stat(stats, Double.isNaN(d.depthCm) ? "–" : Math.round(d.depthCm) + " cm", "Snow base");
+            stat(stats, (d.snowCm > 0 ? "+" : "") + Math.round(d.snowCm) + " cm", "New snow");
+            stat(stats, Math.round(d.tMin) + "/" + Math.round(d.tMax) + "°", "Low/high");
+            stat(stats, Math.round(d.windKmh) + "", "Wind km/h");
+            box.addView(stats);
+            TextView cond = text(d.cond, 13, T1, REG);
+            cond.setPadding(0, dp(8), 0, 0);
+            box.addView(cond);
+        } else if (!d.note.isEmpty()) {
+            TextView n = text(d.note, 13, T3, REG);
+            n.setPadding(0, dp(6), 0, 0);
+            box.addView(n);
+        } else if (d.resort == null && !refreshing) {
+            TextView n = text("Not a resort day", 13, T3, REG);
+            n.setPadding(0, dp(6), 0, 0);
+            box.addView(n);
+        }
+        if (d.resort != null && !Double.isNaN(d.lat)) {
+            boolean have = false;
+            for (String[] pk : Store.packs(this)) if (pk[0].equals(d.resort)) have = true;
+            if (!have) {
+                TextView dl = text("LOAD MAP ONTO WATCH", 16, ACCENT_TEXT, KEY);
+                dl.setPadding(0, dp(10), 0, dp(4));
+                dl.setOnClickListener(v -> download(d.resort, d.lat, d.lon));
+                box.addView(dl);
+            }
+        }
+        card.addView(box);
+    }
+
+    private int dp(float v) { return Math.round(v * getResources().getDisplayMetrics().density); }
+
+    // ------------------------------------------------------------ screen
+
+    private void build() {
+        if (isFinishing()) return;
+        colours();
+        String typed = nameField == null ? Store.name(this) : nameField.getText().toString();
+        root.removeAllViews();
+        tabs();
+
+        LinearLayout head = new LinearLayout(this);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout names = new LinearLayout(this);
+        names.setOrientation(LinearLayout.VERTICAL);
+        names.addView(text("FROSTLINE", 32, T1, KEY));
+        TextView sub = text(watchName == null ? "No watch connected" : watchName + " connected" + (WatchUpdate.behind(this) ? " · update available" : ""), 14, T2, REG);
+        sub.setPadding(0, dp(2), 0, 0);
+        names.addView(sub);
+        head.addView(names, new LinearLayout.LayoutParams(0, -2, 1));
+        root.addView(head);
+
+        switch (tab) {
+            case 1: mapsCard(); break;
+            case 2: daysTab(); break;
+            case 3: setupTab(typed); break;
+            default: startCard(); tripCard();
+        }
+    }
+
+    /** The first things to do, in order, until they are done. Nothing here once everything is ready. */
+    private void startCard() {
+        boolean name = !Store.name(this).trim().isEmpty(), seen = Store.sp(this).getString("watchVn", null) != null, fresh = seen && !WatchUpdate.behind(this),
+                told = Store.sp(this).getBoolean("told", false);
+        if (name && fresh && told) return;
+        LinearLayout card = card("Get ready");
+        todo(card, name, "Add your name", "So friends see who is calling", v -> go(3));
+        todo(card, fresh, seen ? "Update your watch" : "Put Frostline on your watch", seen ? "Takes a minute or two" : "Then open it there once", v -> go(3));
+        todo(card, told, "Invite your friends", "Galaxy Watch friends get this app, iPhone friends use Zello", v -> { Store.sp(this).edit().putBoolean("told", true).apply(); go(3); });
+        TextView t = text("Last step: on every watch, open Menu, Group code, and type the same number.", 14, T2, REG);
+        t.setLineSpacing(0, 1.3f);
+        t.setPadding(0, dp(14), 0, 0);
+        card.addView(t);
+    }
+
+    private void todo(LinearLayout card, boolean done, String what, String why, View.OnClickListener l) {
+        LinearLayout r = new LinearLayout(this);
+        r.setOrientation(LinearLayout.VERTICAL);
+        r.setPadding(dp(14), dp(11), dp(14), dp(15));
+        TextView a = text((done ? "\u2713  " : "") + what, 18, done ? T2 : T1, KEY), b = text(done ? "Done" : why, 13, T2, REG);
+        b.setPadding(0, dp(4), 0, 0);
+        r.addView(a);
+        r.addView(b);
+        r.setBackground(new Key(S2, dp(9)));
+        if (!done) r.setOnClickListener(l);
+        card.addView(r, gap(card.getChildCount() == 0 ? 0 : 8));
+    }
+
+    private void daysTab() {
+        LinearLayout card;
+        List<Store.Ride> rides = Store.rides(this);
+        if (rides.isEmpty()) {
+            card = card("Day reports");
+            TextView t = text("Record a day on your watch: open the map and tap Record. When you stop, the day "
+                    + "appears here, ready for Slopes.", 14, T2, REG);
+            t.setLineSpacing(0, 1.3f);
+            card.addView(t);
+        }
+        boolean first = true;
+        for (Store.Ride r : rides) {
+            dayCard(r, first ? "Day reports" : null);
+            first = false;
+        }
+
+    }
+
+    private void setupTab(String typed) {
+        LinearLayout card = card("Rider profile");
+        card.addView(label("Name"));
+        nameField = new EditText(this);
+        nameField.setSingleLine();
+        nameField.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_WORDS);
+        nameField.setText(typed);
+        nameField.setHint("Sam");
+        nameField.setTextColor(T1);
+        nameField.setHintTextColor(T3);
+        nameField.setTextSize(16);
+        nameField.setTypeface(REG);
+        nameField.setPadding(dp(12), dp(12), dp(12), dp(12));
+        nameField.setBackground(new Key(BG, EDGE, dp(1), dp(4)));
+        card.addView(nameField, new LinearLayout.LayoutParams(-1, -2));
+
+        card.addView(label("Colour, shown to friends on their map"));
+        blocks(card, Store.COLORS, null, pickColor, 4, i -> { pickColor = i; build(); });
+
+        card.addView(label("I ride"));
+        LinearLayout seg = new LinearLayout(this);
+        seg.setPadding(dp(4), dp(4), dp(4), dp(4));
+        seg.setBackground(new Key(BG, EDGE, dp(1), dp(4)));
+        for (int i = 0; i < Store.SPORTS.length; i++) {
+            final int idx = i;
+            boolean on = i == pickSport;
+            TextView t = text(Store.SPORTS[i], 14, on ? ON_ACCENT : T1, MED);
+            t.setGravity(Gravity.CENTER);
+            t.setPadding(0, dp(8), 0, dp(8));
+            if (on) t.setBackground(new Key(ACCENT, dp(3)));
+            t.setOnClickListener(v -> { pickSport = idx; build(); });
+            seg.addView(t, new LinearLayout.LayoutParams(0, -2, 1));
+        }
+        card.addView(seg, new LinearLayout.LayoutParams(-1, -2));
+
+        TextView save = button("Save and send to watch", true, v -> {
+            String n = nameField.getText().toString().trim();
+            if (n.isEmpty()) { Toast.makeText(this, "Type your name first", Toast.LENGTH_SHORT).show(); return; }
+            Store.saveAndPushProfile(this, n, pickColor, pickSport);
+            Toast.makeText(this, "Saved, your watch updates in a few seconds", Toast.LENGTH_SHORT).show();
+        });
+        card.addView(save, gap(20));
+
+        updateCard();
+        friendsCard();
+        colourCard();
+        installCard();
+    }
+
+    private boolean showInstall;
+
+    /** Only for a watch that has never had Frostline: folded away so it doesn't scare anybody. */
+    private void installCard() {
+        LinearLayout card = card("New watch");
+        TextView t = text("Putting Frostline on a watch for the first time takes about 10 minutes, once. After that it updates from this app.", 14, T2, REG);
+        t.setLineSpacing(0, 1.3f);
+        card.addView(t);
+        card.addView(button(showInstall ? "Hide steps" : "Show steps", false, v -> { showInstall = !showInstall; build(); }), gap(14));
+        if (!showInstall) return;
+        step(card, 1, "Save the watch app to this phone", "Save watch app", v -> saveWatchApk());
+        step(card, 2, "Install Wear Installer 2 from the Play Store", "Open Play Store", v -> openInstaller());
+        step(card, 3, "On the watch, open Settings › About watch › Software information and tap Software version 5 times", null, null);
+        step(card, 4, "In Developer options, turn on ADB debugging and Wireless debugging", null, null);
+        step(card, 5, "In Wear Installer 2, enter the watch's IP address and port, pick Frostline-watch.apk from Downloads/Frostline, then install", null, null);
+        step(card, 6, "Turn ADB debugging off again", null, null);
+    }
+
+    private void friendsCard() {
+        LinearLayout card = card("Friends");
+        card.addView(text("Galaxy Watch", 20, T1, KEY));
+        TextView t = text("Send them this app. Your watches then talk directly, with no signal needed.", 14, T2, REG);
+        t.setLineSpacing(0, 1.3f);
+        t.setPadding(0, dp(6), 0, 0);
+        card.addView(t);
+        card.addView(button("Send the app", false, v -> { Store.sp(this).edit().putBoolean("told", true).apply(); shareApps(); }), gap(12));
+        zelloCard(card);
+    }
+
+    /** iPhones can't run Frostline, but they can join through the free Zello app and this phone's internet. */
+    private void zelloCard(LinearLayout card) {
+        boolean have = ZelloSetup.ready(this);
+        String st = Store.sp(this).getString("zState", ""), ch = Store.sp(this).getString("zChannel", "");
+        TextView h = text("iPhone", 20, T1, KEY);
+        h.setPadding(0, dp(24), 0, 0);
+        card.addView(h);
+        TextView t = text(have ? "Through Zello, in the channel " + ch + ". On your watch, turn on Menu, iPhone friends."
+                + (st.isEmpty() ? "" : "\nWatch says: " + st)
+                : "They use the free Zello app, and your watch joins them to the group. One person sets this up, once. Both ends need mobile signal.", 14, T2, REG);
+        t.setLineSpacing(0, 1.3f);
+        t.setPadding(0, dp(6), 0, 0);
+        card.addView(t);
+        if (have) card.addView(button("Invite an iPhone friend", true, v -> startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND).setType("text/plain")
+                .putExtra(Intent.EXTRA_TEXT, ZelloCheck.invite(ch, Store.sp(this).getString("zLink", ""))), "Invite an iPhone friend"))), gap(12));
+        card.addView(button(have ? "Check or change" : "Set up", false, v -> startActivity(new Intent(this, ZelloActivity.class))), gap(have ? 8 : 12));
+    }
+
+    private boolean sending;
+
+    private void updateCard() {
+        LinearLayout card = card("Watch app");
+        String mine = WatchUpdate.bundled(this), theirs = Store.sp(this).getString("watchVn", null), waiting = Store.sp(this).getString("watchWaiting", "");
+        String now, what;
+        boolean offer = false;
+        if (theirs == null) {
+            now = "Not seen yet";
+            what = "Open Frostline on the watch. If it isn't on there yet, see New watch below.";
+        } else if (!WatchUpdate.behind(this)) {
+            now = "Version " + theirs;
+            what = "Up to date.";
+        } else if (mine.equals(waiting)) {
+            now = "Version " + theirs + ", " + mine + " is on the watch";
+            what = "On the watch, open Frostline, then Menu, and tap Update to " + mine + ".";
+        } else if (sending || mine.equals(Store.sp(this).getString("updateSent", ""))) {
+            now = "Sending " + mine;
+            what = "This takes a minute or two over Bluetooth. Keep the watch near the phone.";
+            offer = !sending;
+        } else {
+            now = "Version " + theirs;
+            what = "Version " + mine + " is ready to send.";
+            offer = true;
+        }
+        card.addView(text(now, 20, T1, KEY));
+        TextView t = text(what, 14, T2, REG);
+        t.setLineSpacing(0, 1.3f);
+        t.setPadding(0, dp(6), 0, 0);
+        card.addView(t);
+        if (offer) {
+            boolean again = now.startsWith("Sending");
+            card.addView(button(again ? "Send again" : "Update watch to " + mine, !again, v -> {
+                sending = true;
+                build();
+                new Thread(() -> {
+                    boolean ok = WatchUpdate.send(getApplicationContext());
+                    runOnUiThread(() -> {
+                        sending = false;
+                        if (!ok) Toast.makeText(this, "Couldn't send it. Is the watch connected?", Toast.LENGTH_LONG).show();
+                        build();
+                    });
+                }).start();
+            }), gap(14));
+        }
+    }
+
+    /** The app's own colours, here and on the watch. */
+    private void colourCard() {
+        LinearLayout card = card("App colours");
+        int g = Store.ground(this), a = Store.accent(this);
+        boolean light = Look.isLight(g);
+        int base = Look.base(g);
+        card.addView(label("Colour: " + Look.BASE_NAMES[base]));
+        blocks(card, Look.keys(light), Look.names(), Look.place(g), 6, i -> { Store.saveAndPushLook(this, Look.id(Look.ORDER[i], light), a); build(); });
+        card.addView(button(light ? "Switch to dark" : "Switch to light", false, v -> { Store.saveAndPushLook(this, Look.id(base, !light), a); build(); }), gap(14));
+    }
+
+    private void blocks(LinearLayout into, int[] colors, String[] names, int picked, int perRow, java.util.function.IntConsumer onPick) {
+        LinearLayout line = null;
+        for (int i = 0; i < colors.length; i++) {
+            if (i % perRow == 0) {
+                line = new LinearLayout(this);
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+                if (i > 0) lp.topMargin = dp(6);
+                into.addView(line, lp);
+            }
+            final int idx = i;
+            TextView b = text(i == picked ? "\u2713" : "", 22, Look.on(colors[i]), MED);
+            b.setGravity(Gravity.CENTER);
+            b.setContentDescription(names == null ? "Colour " + (i + 1) : names[i]);
+            boolean faint = Look.contrast(colors[i], S1) < 1.6;
+            b.setBackground(new Key(colors[i], i == picked ? T1 : EDGE, i == picked ? dp(3) : faint ? dp(1) : 0, dp(8)));
+            b.setOnClickListener(v -> onPick.accept(idx));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(48), 1);
+            if (i % perRow > 0) lp.leftMargin = dp(6);
+            line.addView(b, lp);
+        }
+    }
+
+    // ------------------------------------------------------------ trail maps
+
+    /** Popular resorts near you; search finds any other. Coordinates are the resort base. */
+    private static final String[][] RESORTS = {
+            {"Thredbo", "NSW", "-36.4925", "148.2803"}, {"Perisher", "NSW", "-36.3950", "148.3999"},
+            {"Charlotte Pass", "NSW", "-36.4082", "148.3375"}, {"Selwyn Snow Resort", "NSW", "-35.9040", "148.4520"},
+            {"Falls Creek", "VIC", "-36.8650", "147.2810"}, {"Mt Hotham", "VIC", "-36.9857", "147.1203"},
+            {"Mt Buller", "VIC", "-37.1460", "146.4430"}, {"Mt Baw Baw", "VIC", "-37.8400", "146.2680"},
+            {"Coronet Peak", "NZ", "-44.9200", "168.7350"}, {"The Remarkables", "NZ", "-45.0540", "168.8130"},
+            {"Cardrona", "NZ", "-44.8657", "168.9457"}, {"Mt Hutt", "NZ", "-43.4921", "171.5356"},
+            {"Niseko Grand Hirafu", "Japan", "42.8739", "140.6822"}, {"Hakuba Happo-one", "Japan", "36.6980", "137.8340"},
+            {"Hakuba Goryu and 47", "Japan", "36.6643", "137.8205"},
+            {"Hakuba Tsugaike", "Japan", "36.7469", "137.8539"},
+            {"Rusutsu", "Japan", "42.7313", "140.9147"},
+            {"Kiroro", "Japan", "43.0628", "141.0057"},
+            {"Furano", "Japan", "43.3332", "142.3396"},
+            {"Tomamu", "Japan", "43.0717", "142.6165"},
+            {"Nozawa Onsen", "Japan", "36.9167", "138.4575"},
+            {"Shiga Kogen", "Japan", "36.7146", "138.4930"},
+            {"Myoko Akakura", "Japan", "36.8817", "138.1481"},
+            {"Zao Onsen", "Japan", "38.1504", "140.4033"},
+            {"Naeba", "Japan", "36.7936", "138.7712"},
+            {"Sapporo Teine", "Japan", "43.0867", "141.2043"},
+    };
+    private static volatile String busy;            // resort being downloaded
+    private static volatile String busyStep = "";
+    private List<String[]> found;
+
+    private void mapsCard() {
+        LinearLayout card = card("Trail maps for the watch");
+        TextView t = text("The resorts below are already on your watch and need no signal. For any other resort, "
+                + "find it here at home and send it across.", 14, T2, REG);
+        t.setLineSpacing(0, 1.3f);
+        card.addView(t);
+
+        // packs already on the watch
+        for (String[] pk : Store.packs(this)) {
+            LinearLayout row = new LinearLayout(this);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(0, dp(12), 0, 0);
+            LinearLayout col = new LinearLayout(this);
+            col.setOrientation(LinearLayout.VERTICAL);
+            col.addView(text(pk[0], 15, T1, MED));
+            boolean there = Store.onWatch(this, pk[1]);
+            TextView meta = text((there ? "On watch" : watchName == null ? "Waiting for your watch to connect" : "Sending to watch")
+                    + " · " + pk[2] + " runs · " + pk[3] + " lifts", 14, there ? T2 : ACCENT_TEXT, MED);
+            meta.setPadding(0, dp(4), 0, 0);
+            col.addView(meta);
+            row.addView(col, new LinearLayout.LayoutParams(0, -2, 1));
+            TextView again = text("SEND AGAIN", 16, ACCENT_TEXT, KEY);
+            again.setPadding(dp(12), dp(12), 0, dp(12));
+            again.setOnClickListener(v -> {
+                try {
+                    java.io.File f = new java.io.File(new java.io.File(getFilesDir(), "packs"), pk[1]);
+                    MapPackBuilder.send(this, pk[1], java.nio.file.Files.readAllBytes(f.toPath()));
+                    Toast.makeText(this, "Sent to your watch", Toast.LENGTH_SHORT).show();
+                } catch (Exception e) {
+                    Toast.makeText(this, "Download it again", Toast.LENGTH_SHORT).show();
+                }
+            });
+            row.addView(again);
+            card.addView(row);
+        }
+
+        if (busy != null) {
+            TextView b = text(busy + " · " + busyStep, 14, ACCENT_TEXT, MED);
+            b.setPadding(0, dp(16), 0, 0);
+            card.addView(b);
+        }
+
+        // search
+        card.addView(label("Find a resort"));
+        LinearLayout sr = new LinearLayout(this);
+        sr.setGravity(Gravity.CENTER_VERTICAL);
+        EditText q = new EditText(this);
+        q.setSingleLine();
+        q.setHint("Resort name");
+        q.setTextColor(T1);
+        q.setHintTextColor(T3);
+        q.setTextSize(16);
+        q.setPadding(dp(12), dp(12), dp(12), dp(12));
+        q.setBackground(new Key(BG, EDGE, dp(1), dp(4)));
+        sr.addView(q, new LinearLayout.LayoutParams(0, -2, 1));
+        TextView go = button("Find", false, v -> {
+            String s = q.getText().toString().trim();
+            if (s.isEmpty()) return;
+            new Thread(() -> {
+                try {
+                    List<String[]> r = MapPackBuilder.search(s + " ski");
+                    runOnUiThread(() -> { found = r; build(); });
+                } catch (Exception e) {
+                    runOnUiThread(() -> Toast.makeText(this, "Search needs internet", Toast.LENGTH_SHORT).show());
+                }
+            }).start();
+        });
+        LinearLayout.LayoutParams gp = new LinearLayout.LayoutParams(-2, -2);
+        gp.setMargins(dp(8), 0, 0, 0);
+        sr.addView(go, gp);
+        card.addView(sr);
+        if (found != null) {
+            if (found.isEmpty()) card.addView(text("Nothing found. Try the resort's full name.", 13, T2, REG));
+            for (String[] f : found) resortRow(card, f[0], "Search result", f[1], f[2]);
+        }
+
+        card.addView(label("Popular resorts"));
+        for (String[] r : RESORTS) resortRow(card, r[0], r[1] + " · built in", r[2], r[3]);
+        TextView credit = text("Map data \u00a9 OpenStreetMap contributors. Terrain: Terrain Tiles, Mapzen and sources.", 12, T3, REG);
+        credit.setPadding(0, dp(12), 0, 0);
+        card.addView(credit);
+    }
+
+    private void resortRow(LinearLayout card, String name, String region, String lat, String lon) {
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(0, dp(6), 0, dp(6));
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.addView(text(name, 15, T1, REG));
+        TextView rg = text(region, 13, T3, REG);
+        rg.setPadding(0, dp(2), 0, 0);
+        col.addView(rg);
+        row.addView(col, new LinearLayout.LayoutParams(0, -2, 1));
+        TextView dl = button(region.endsWith("built in") ? "Send" : "Download", false, v -> download(name, Double.parseDouble(lat), Double.parseDouble(lon)));
+        row.addView(dl);
+        card.addView(row);
+    }
+
+    private void download(String name, double lat, double lon) {
+        if (busy != null) { Toast.makeText(this, "One map at a time", Toast.LENGTH_SHORT).show(); return; }
+        busy = name;
+        busyStep = "Starting";
+        build();
+        new Thread(() -> {
+            String msg;
+            try {
+                MapPackBuilder.Result r = MapPackBuilder.builtIn(getApplicationContext(), name);      // instant, no internet
+                if (r == null) r = MapPackBuilder.build(getApplicationContext(), name, lat, lon,
+                        step -> { busyStep = step; runOnUiThread(this::build); });
+                Store.addPack(this, name, r.file.getName(), r.runs, r.lifts);
+msg = !r.haveRuns ? name + ": terrain sent, but the trail server is busy. Download again later for the runs"
+                        : r.runs == 0 ? name + " sent, but no runs are mapped there" : name + " downloaded, sending to your watch";
+            } catch (Exception e) {
+                msg = "Couldn't download " + name + ". Check your internet and try again.";
+            }
+            busy = null;
+            final String m = msg;
+            runOnUiThread(() -> { build(); Toast.makeText(this, m, Toast.LENGTH_LONG).show(); });
+        }).start();
+    }
+
+    private void dayCard(Store.Ride r, String header) {
+        LinearLayout card = card(header);
+        GpxStats d = r.day;
+        long start = d.start > 0 ? d.start : r.ts;
+        LinearLayout top = new LinearLayout(this);
+        top.setGravity(Gravity.BOTTOM);
+        top.addView(text(DateFormat.format("EEE d MMM", start).toString(), 16, T1, MED), new LinearLayout.LayoutParams(0, -2, 1));
+        if (d.end > d.start && d.start > 0) {
+            top.addView(text(DateFormat.format("H:mm", d.start) + "–" + DateFormat.format("H:mm", d.end), 13, T2, MED));
+        }
+        card.addView(top);
+
+        RouteView route = new RouteView(this);
+        route.setColours(BG, T1, T3, ACCENT);
+        route.setDay(d);
+        route.setContentDescription("Route map coloured by speed");
+        LinearLayout.LayoutParams rp = new LinearLayout.LayoutParams(-1, dp(180));
+        rp.setMargins(0, dp(12), 0, 0);
+        card.addView(route, rp);
+
+        // legend
+        LinearLayout legend = new LinearLayout(this);
+        legend.setGravity(Gravity.CENTER_VERTICAL);
+        legend.setPadding(0, dp(8), 0, 0);
+        legend.addView(text("Slow", 13, T3, REG));
+        View bar = new View(this);
+        GradientDrawable gb = new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
+                new int[]{route.speedColor(0), route.speedColor(0.6f), route.speedColor(1)});
+        gb.setCornerRadius(dp(2));
+        bar.setBackground(gb);
+        LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(dp(56), dp(4));
+        bp.setMargins(dp(8), 0, dp(8), 0);
+        legend.addView(bar, bp);
+        legend.addView(text("Fast", 13, T3, REG));
+        TextView lifts = text("Grey: lifts", 13, T3, REG);
+        lifts.setPadding(dp(16), 0, 0, 0);
+        legend.addView(lifts);
+        card.addView(legend);
+
+        // stats
+        LinearLayout stats = new LinearLayout(this);
+        stats.setPadding(0, dp(16), 0, 0);
+        stat(stats, String.valueOf(d.runs), d.runs == 1 ? "Run" : "Runs");
+        stat(stats, String.format(Locale.US, "%,d m", Math.round(d.vertM)), "Vertical");
+        stat(stats, String.format(Locale.US, "%d", Math.round(d.topKmh)), "Top km/h");
+        stat(stats, String.format(Locale.US, "%.1f km", d.distM / 1000), "Distance");
+        card.addView(stats);
+
+        LinearLayout actions = new LinearLayout(this);
+        actions.setGravity(Gravity.CENTER_VERTICAL);
+        actions.addView(button("Open in Slopes", true, v -> sendToSlopes(r.uri)), new LinearLayout.LayoutParams(0, -2, 1));
+        TextView share = text("Share", 14, T1, MED);
+        share.setPadding(dp(20), dp(12), dp(8), dp(12));
+        share.setOnClickListener(v -> share(r.uri));
+        actions.addView(share);
+        card.addView(actions, gap(16));
+    }
+
+    private void stat(LinearLayout row, String value, String name) {
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.addView(text(value, 15, T1, MED));
+        TextView l = text(name, 13, T2, REG);
+        l.setPadding(0, dp(4), 0, 0);
+        col.addView(l);
+        row.addView(col, new LinearLayout.LayoutParams(0, -2, 1));
+    }
+
+    private void step(LinearLayout card, int n, String what, String action, View.OnClickListener l) {
+        LinearLayout row = new LinearLayout(this);
+        row.setPadding(0, dp(8), 0, dp(8));
+        TextView num = text(String.valueOf(n), 13, T2, MED);
+        num.setGravity(Gravity.CENTER);
+        num.setBackground(new Key(S2, dp(4)));
+        LinearLayout.LayoutParams np = new LinearLayout.LayoutParams(dp(24), dp(24));
+        np.setMargins(0, 0, dp(12), 0);
+        row.addView(num, np);
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        TextView t = text(what, 14, T1, REG);
+        t.setLineSpacing(0, 1.25f);
+        t.setPadding(0, dp(2), 0, 0);
+        body.addView(t);
+        if (action != null) {
+            TextView b = button(action, false, l);
+            LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(-2, -2);
+            bp.setMargins(0, dp(8), 0, 0);
+            body.addView(b, bp);
+        }
+        row.addView(body, new LinearLayout.LayoutParams(0, -2, 1));
+        card.addView(row);
+    }
+
+    // ------------------------------------------------------------ actions
+
+    /** Opens the day directly in Slopes if installed, otherwise the share sheet. */
+    private void sendToSlopes(Uri uri) {
+        Intent send = new Intent(Intent.ACTION_SEND).setType(GPX)
+                .putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        Intent probe = new Intent(Intent.ACTION_SEND).setType("*/*");
+        for (ResolveInfo ri : getPackageManager().queryIntentActivities(probe, 0)) {
+            CharSequence label = ri.loadLabel(getPackageManager());
+            boolean slopes = (label != null && label.toString().toLowerCase(Locale.ROOT).contains("slopes"))
+                    || ri.activityInfo.packageName.toLowerCase(Locale.ROOT).contains("slopes");
+            if (slopes) {
+                send.setComponent(new ComponentName(ri.activityInfo.packageName, ri.activityInfo.name));
+                try { startActivity(send); return; } catch (ActivityNotFoundException | SecurityException ignored) { }
+            }
+        }
+        Toast.makeText(this, "Pick Slopes, or in Slopes use Logbook › Import from File", Toast.LENGTH_LONG).show();
+        startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND).setType(GPX)
+                .putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "Send day to"));
+    }
+
+    private void share(Uri uri) {
+        startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND).setType(GPX)
+                .putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "Share day"));
+    }
+
+    private Uri watchApkUri;
+
+    private Uri saveWatchApk() {
+        if (watchApkUri != null) {
+            Toast.makeText(this, "Already in Downloads/Frostline", Toast.LENGTH_SHORT).show();
+            return watchApkUri;
+        }
+        try (InputStream in = getAssets().open("frostline-watch.apk")) {
+            watchApkUri = Store.saveToDownloads(this, "Frostline-watch.apk", "application/vnd.android.package-archive", in);
+            Toast.makeText(this, "Saved to Downloads/Frostline", Toast.LENGTH_LONG).show();
+        } catch (Exception e) {
+            Toast.makeText(this, "Couldn't save: " + e.getMessage(), Toast.LENGTH_LONG).show();
+        }
+        return watchApkUri;
+    }
+
+    private void openInstaller() {
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("market://search?q=Wear%20Installer%202&c=apps")));
+        } catch (ActivityNotFoundException e) {
+            startActivity(new Intent(Intent.ACTION_VIEW,
+                    Uri.parse("https://play.google.com/store/search?q=Wear%20Installer%202&c=apps")));
+        }
+    }
+
+    /** Shares this phone app, which carries the watch app inside: one file to pass around, for new friends and for updates. */
+    private void shareApps() {
+        Uri u;
+        try (InputStream in = new java.io.FileInputStream(getApplicationInfo().sourceDir)) {
+            u = Store.saveToDownloads(this, "Frostline-Phone.apk", "application/vnd.android.package-archive", in);
+        } catch (Exception e) {
+            Toast.makeText(this, "Couldn't save: " + e.getMessage(), Toast.LENGTH_LONG).show();
+            return;
+        }
+        Intent i = new Intent(Intent.ACTION_SEND).setType("application/vnd.android.package-archive")
+                .putExtra(Intent.EXTRA_STREAM, u)
+                .putExtra(Intent.EXTRA_TEXT, "Frostline, snow radio for Galaxy Watch. Install this on your phone, then open Setup to update your watch.")
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        startActivity(Intent.createChooser(i, "Send Frostline to a friend"));
+    }
+
+    // ------------------------------------------------------------ views
+
+    /** A section card; header null = continues the section above. */
+    private LinearLayout card(String header) {
+        if (header != null) {
+            TextView h = text(header.toUpperCase(Locale.ROOT), 22, T1, KEY);
+            h.setPadding(0, dp(24), 0, dp(8));
+            root.addView(h);
+        }
+        LinearLayout c = new LinearLayout(this);
+        c.setOrientation(LinearLayout.VERTICAL);
+        c.setPadding(dp(16), dp(16), dp(16), dp(16));
+        c.setBackground(new Key(S1, dp(12)));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+        if (header == null) lp.setMargins(0, dp(12), 0, 0);
+        root.addView(c, lp);
+        return c;
+    }
+
+    private TextView label(String s) {
+        TextView t = text(s, 13, T2, REG);
+        t.setPadding(0, dp(16), 0, dp(8));
+        return t;
+    }
+
+    private LinearLayout.LayoutParams gap(int topDp) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+        lp.setMargins(0, dp(topDp), 0, 0);
+        return lp;
+    }
+
+    private TextView text(String s, float sp, int color, Typeface tf) {
+        TextView t = new TextView(this);
+        t.setText(s);
+        t.setTextSize(sp);
+        t.setTextColor(color);
+        t.setTypeface(tf);
+        t.setIncludeFontPadding(false);
+        return t;
+    }
+
+    private TextView button(String s, boolean primary, View.OnClickListener l) {
+        TextView t = text(s.toUpperCase(Locale.ROOT), 18, primary ? ON_ACCENT : T1, KEY);
+        t.setGravity(Gravity.CENTER);
+        t.setPadding(dp(16), dp(11), dp(16), dp(15));
+        t.setMinHeight(dp(54));
+        t.setBackground(new Key(primary ? ACCENT : S2, dp(9)));
+        t.setOnClickListener(l);
+        return t;
+    }
+}
