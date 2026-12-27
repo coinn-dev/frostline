@@ -177,8 +177,9 @@ public class SettingsActivity extends Activity {
                 startForegroundService(new Intent(c, RadioService.class).putExtra(RadioService.EXTRA_CHANNEL, ch));
         }, 0);
         choice("Relay for friends", Prefs.RELAY, new String[]{"Off", "On"});
-        choice("Mobile data", Prefs.DATA, new String[]{"Off", "Small messages only"});
-        list.addView(WearList.note(c, "Used only when a friend is out of range, never for voice, at most 1 MB a day. Needs a group code"));
+        choice("Mobile data a day", Prefs.DATA, new String[]{"Off", "1 MB, messages only", "50 MB, with voice", "200 MB, with voice"});
+        row("Used today", () -> { RadioService s = RadioService.get(); return s == null ? "Radio is off" : String.format(java.util.Locale.US, "%.1f MB", s.group.dataUsed() / 1e6); }, () -> { }, 0);
+        list.addView(WearList.note(c, "Used only when a friend is out of range. An hour of talking is about 15 MB. Wi-Fi doesn't count. Needs a group code"));
         choice("Reply to private calls", Prefs.AUTO_REPLY, new String[]{"Off", "Next press, within 20 s"});
         list.addView(WearList.note(c, "Everyone must be on the same channel. Relaying passes voice on to friends out of range"));
 

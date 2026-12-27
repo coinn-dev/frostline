@@ -36,7 +36,7 @@ final class Group {
     Group(RadioService s, Handler h) {
         this.s = s;
         this.h = h;
-        mail = new Mail(s, h, Prefs.sp(s), this::seen, s::fromMail);
+        mail = new Mail(s, h, Prefs.sp(s), this::seen, s::fromMail, s::fromLive, id -> watch.near(id), s::changed);
     }
 
     // ---- life
@@ -52,6 +52,8 @@ final class Group {
         mail.group(k.isEmpty() ? null : Base64.decode(k, Base64.NO_WRAP), s.id());
     }
 
+    void stop() { mail.stop(); }
+
     void leave() { if (s.linkedAny()) s.sendNote(Note.hello(id(), Note.RADIO_LEAVING), 0); }
 
     private final Runnable tick = this::tickRun;
@@ -59,10 +61,10 @@ final class Group {
         if (s.linkedAny() && now() - lastSaid >= FriendWatch.HELLO_EVERY_MS - 5_000) hello(0);
         check();
         boolean apart = apart();
-        mail.tick(apart, Prefs.get(s, Prefs.DATA) == 1);
-        s.later(tick, apart && Prefs.get(s, Prefs.DATA) == 1 && !Prefs.code(s).isEmpty() ? 60_000 : FriendWatch.HELLO_EVERY_MS);
+        mail.tick(apart, Prefs.get(s, Prefs.DATA), s.helping);
+        s.later(tick, (apart || s.helping) && Prefs.get(s, Prefs.DATA) != 0 && !Prefs.code(s).isEmpty() ? 60_000 : FriendWatch.HELLO_EVERY_MS);
     }
-    private boolean apart() { return watch.anyoneOut() || !s.linkedAny() && now() - startedAt > 60_000; }
+    private boolean apart() { return watch.anyoneOut() || mail.someoneFar() || !s.linkedAny() && now() - startedAt > 60_000; }
 
     private void hello(int flags) { s.sendNote(Note.hello(id(), flags | (VoiceLib.OK ? Note.CAN_OPUS : 0)), 0); lastSaid = now(); }
 
@@ -102,12 +104,12 @@ final class Group {
     /** Can everybody who would hear this understand the new voice format? One older friend in range and it stays with the old one. */
     boolean everyoneHasOpus(int target) {
         if (!VoiceLib.OK) return false;
-        if (target != 0) return opus.contains(target);
+        if (target != 0) return opus.contains(target) || mail.online(target);
         if (s.zelloAbout()) return false;
         long recent = System.currentTimeMillis() - 180_000;
         int n = 0;
-        for (RadioService.Friend f : s.friends()) if (f.direct || f.time > recent) { if (!opus.contains(f.id)) return false; n++; }
-        return n > 0;
+        for (RadioService.Friend f : s.friends()) if (f.direct || f.time > recent) { if (!opus.contains(f.id) && !mail.online(f.id)) return false; n++; }
+        return n > 0 || !s.linkedAny();                         // only the internet to talk over: everybody there has the new one
     }
 
     boolean isOut(int id) { return watch.isOut(id); }
@@ -116,7 +118,7 @@ final class Group {
         for (FriendWatch.Event e : watch.check(null, Float.NaN, now())) {
             boolean away = e.what == FriendWatch.What.OUT_OF_RANGE || e.what == FriendWatch.What.YOU_ARE_OUT_OF_RANGE;
             if (e.what == FriendWatch.What.BACK) for (Note n : bag.friendBack(e.rider, now())) send(n, e.rider);
-            if (away) { s.look(); s.buzz(e.what == FriendWatch.What.OUT_OF_RANGE ? 250 : 400); }
+            if (away) { again(); s.look(); s.buzz(e.what == FriendWatch.What.OUT_OF_RANGE ? 250 : 400); }
             if (away || e.what == FriendWatch.What.LEFT_BEHIND) {
                 add("", e.text);
                 s.tellGroup(e.what == FriendWatch.What.LEFT_BEHIND ? "Left behind?" : "Out of range", e.text);
@@ -233,6 +235,20 @@ final class Group {
     }
 
     // ---- internet, last
+
+    /** Mobile data was changed in the settings, or a help call started or ended. */
+    void again() { h.post(tick); }
+
+    /** Somebody out of Bluetooth range would hear me through the internet. */
+    boolean canTalkFar() { return mail.canTalk(); }
+    int farOnline() { return mail.farOnline(); }
+    long dataUsed() { return mail.usedToday(); }
+
+    /** A sealed piece of a call or a help call, on its way through this watch. Any thread. */
+    void say(byte[] p) { mail.say(p); }
+
+    /** This friend's voice came in the new format, so they can hear it too. */
+    void speaksOpus(int id) { opus.add(id); }
 
     /** A friend's message passes through here: if somebody is missing, it goes to the mailbox too. Any thread. */
     void carry(int type, byte[] rest, int len) {

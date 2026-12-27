@@ -8,8 +8,8 @@ import java.security.MessageDigest;
 import java.util.*;
 
 /**
- * The internet as the mesh's last link. Collects small messages and swaps them with the group's mailbox
- * in one short connection, instead of staying online. Only already-encrypted packets are accepted.
+ * The group's mailbox on the internet. Collects small messages and swaps them in one short connection, for when
+ * staying online costs too much battery. Only already-encrypted packets are accepted.
  */
 public final class NetLink {
     private static final int HEADER = 12;
@@ -40,6 +40,12 @@ public final class NetLink {
     public synchronized void setOpen(boolean on) { open = on; if (!on) queue.clear(); }
     public synchronized boolean hasMail() { return !queue.isEmpty(); }
     public synchronized int after() { return after; }
+
+    // ---- the live line (Live) carries the same messages, one at a time
+    synchronized List<byte[]> waiting() { return new ArrayList<>(queue); }
+    synchronized void kept(byte[] f) { queue.remove(f); }
+    synchronized void upTo(int n) { after = Math.max(after, n); }
+    String liveAddress(boolean voice) { return address.replaceFirst("^http", "ws") + "/live/" + Integer.toHexString(me) + "/" + after() + "/" + (voice ? 1 : 0); }
 
     public synchronized void send(byte[] f) {
         if (!open || f.length > MAX_FRAME || (f[0] & ENCRYPTED) == 0 || (f[0] & ~ENCRYPTED) <= 3) return; // never voice, never readable

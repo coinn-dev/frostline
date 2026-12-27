@@ -34,7 +34,7 @@ public final class PhoneRadio extends Service {
     private byte[] key;
     private final Map<Integer, Friend> friends = new LinkedHashMap<>();
     private final ArrayDeque<String> log = new ArrayDeque<>();
-    private FriendWatch watch = new FriendWatch();
+    private volatile FriendWatch watch = new FriendWatch();
     private final Mailbag outbox = new Mailbag();
     private final MeetPoint meet = new MeetPoint();
     private Location here, sent;
@@ -55,6 +55,8 @@ public final class PhoneRadio extends Service {
     // ---- settings
     static SharedPreferences prefs(Context c) { return c.getSharedPreferences("radio", MODE_PRIVATE); }
     static int channel(Context c) { return prefs(c).getInt("channel", Store.channel(c)); }     // starts on the watch's channel
+    /** Mobile data a day: 0 off, 1 is 1 MB, 2 is 50 MB, 3 is 200 MB. Whoever had it off in 4.5 keeps it off. */
+    static int data(Context c) { return prefs(c).getInt("dataLimit", flag(c, "data") ? 2 : 0); }
     static boolean flag(Context c, String k) { return prefs(c).getBoolean(k, true); }
 
     @Override public IBinder onBind(Intent i) { return null; }
@@ -109,7 +111,7 @@ public final class PhoneRadio extends Service {
             BluetoothAdapter a = bm == null ? null : bm.getAdapter();
             if (a != null) watches = new Watches(this, a, me, h, links);
             wifi = new WifiAir(this, h, f -> core.received(wifiLink, f));
-            mail = new Mail(this, h, p, this::seen, f -> core.received(netLink, f));
+            mail = new Mail(this, h, p, this::seen, f -> core.received(netLink, f), f -> h.post(() -> core.received(netLink, f)), id -> watch.near(id), () -> h.post(this::show));
             restart();
             tick.run();
         });
@@ -124,6 +126,7 @@ public final class PhoneRadio extends Service {
         synchronized (friends) { friends.clear(); }
         watch = new FriendWatch();
         mail.group(key, me);
+        core.add(netLink);
         if (wifiOn) core.add(wifiLink);
         if (watches != null) watches.start(channel(this), key, Proto.intro(me, Store.color(this), Store.sport(this), name(), key));
         locate();
@@ -151,6 +154,7 @@ public final class PhoneRadio extends Service {
             speaker.end();
             ear.close();
             wifi.stop();
+            mail.stop();
             getSystemService(LocationManager.class).removeUpdates(gps);
             h.postDelayed(() -> { if (watches != null) watches.stop(); thread.quitSafely(); }, 400); // lets the goodbye out
         });
@@ -160,7 +164,10 @@ public final class PhoneRadio extends Service {
 
     // ---- links
     private final Core.Link wifiLink = (p, voice) -> { if ((p[0] & ~Proto.LOCKED) > Proto.TALK_END) wifi.send(p); };
-    private final Core.Link netLink = (p, voice) -> { };   // only notes go there, chosen in mail()
+    private final Core.Link netLink = (p, voice) -> {      // calls and help calls; notes are chosen in mail()
+        int t = p[0] & ~Proto.LOCKED;
+        if (voice || t >= Proto.TALK && t <= Proto.TALK_END || t == Proto.HELP) mail.say(p);
+    };
 
     private final Watches.Listener links = new Watches.Listener() {
         @Override public void linked(Watches.Peer p) {
@@ -198,7 +205,7 @@ public final class PhoneRadio extends Service {
     // ---- what arrives
     private void packet(Core.Link from, int type, int id, int to, int hops, byte[] d, byte[] raw) {
         boolean viaNet = from == netLink;
-        if (viaNet && type != Proto.NOTE) return;
+        if (viaNet && type != Proto.NOTE && type != Proto.HELP && (type < Proto.TALK || type > Proto.TALK_END)) return;
         Friend f = friend(id, null);
         if (!viaNet) heard(f, hops == 0);
         switch (type) {
@@ -325,6 +332,7 @@ public final class PhoneRadio extends Service {
         if (lastVoice >= 0 && (short) (s - lastVoice) <= 0) return;      // a late copy that came the long way round
         lastVoice = s;
         int n = ear.unpack(d, 0, d.length, note);
+        if (note) friend(talker, null).opus = true;
         if (n > 0) speaker.add(ear.pcm, n);
     }
 
@@ -335,11 +343,11 @@ public final class PhoneRadio extends Service {
         synchronized (friends) {
             for (Friend f : friends.values()) {
                 if (target != 0 ? f.id != target : f.heard == 0 || watch.isOut(f.id)) continue;
-                if (!f.opus) return false;
+                if (!f.opus && !mail.online(f.id)) return false;
                 n++;
             }
         }
-        return n > 0;
+        return n > 0 || watches == null || watches.count() == 0;     // only the internet to talk over: everybody there has the new one
     }
     private final Runnable silence = new Runnable() {
         @Override public void run() { if (talker == 0) return; if (now() - voiceAt > 2_000) { hush(); show(); } else h.postDelayed(this, 500); }
@@ -356,7 +364,7 @@ public final class PhoneRadio extends Service {
             if (!start) { if (mic != null) mic.finish(); return; }
             if (mic != null) return;
             if (talker != 0) { note("Wait for " + friend(talker, null).name + " to finish", true); show(); return; }
-            if (watches == null || watches.count() == 0) { note("Nobody in range to hear you", true); show(); return; }
+            if ((watches == null || watches.count() == 0) && !mail.canTalk()) { note("Nobody in range to hear you", true); show(); return; }
             byte[] n = Proto.cut(name(), 48);
             int to = talkTo;
             core.send(Proto.TALK, to, ByteBuffer.allocate(2 + n.length).put((byte) Store.color(this)).put((byte) Store.sport(this)).put(n).array());
@@ -455,18 +463,18 @@ public final class PhoneRadio extends Service {
             if (apart) wifiUntil = now() + 120_000;
             boolean want = now() < wifiUntil && WifiAir.supported(PhoneRadio.this);
             if (want != wifiOn) { wifiOn = want; if (want) { core.add(wifiLink); wifi.start(); } else { core.remove(wifiLink); wifi.stop(); } }
-            mail.tick(apart, flag(PhoneRadio.this, "data"));
+            mail.tick(apart, data(PhoneRadio.this), false);
             show();
             h.postDelayed(this, 15_000);
         }
     };
-    private boolean apart() { return watch.anyoneOut() || (watches == null || watches.count() == 0) && now() - startedAt > 60_000; }
+    private boolean apart() { return watch.anyoneOut() || mail.someoneFar() || (watches == null || watches.count() == 0) && now() - startedAt > 60_000; }
 
     private void events() {
         for (FriendWatch.Event e : watch.check(null, heading, now())) {
             if (e.what == FriendWatch.What.BACK) for (Note n : outbox.friendBack(e.rider, now())) post(n, e.rider);
             boolean bad = e.what == FriendWatch.What.OUT_OF_RANGE || e.what == FriendWatch.What.YOU_ARE_OUT_OF_RANGE;
-            if (bad) { if (watches != null) watches.searchHard(); mail.tick(apart(), flag(this, "data")); }
+            if (bad) { if (watches != null) watches.searchHard(); mail.tick(apart(), data(this), false); }
             if (bad || e.what == FriendWatch.What.LEFT_BEHIND) tell("Frostline", e.text, 7_000); else note(e.text, true);
         }
         show();
@@ -502,7 +510,9 @@ public final class PhoneRadio extends Service {
         if (watches == null) return "This phone has no Bluetooth";
         int n = 0;
         synchronized (friends) { for (Friend f : friends.values()) if (f.heard > 0 && !watch.isOut(f.id)) n++; }
-        return n > 0 && watches.count() > 0 ? n + (n == 1 ? " friend in range" : " friends in range") : watches.status;
+        int far = mail == null ? 0 : mail.farOnline();
+        if (n > 0 && watches.count() > 0) return n + (n == 1 ? " friend in range" : " friends in range") + (far > 0 ? ", " + far + " online" : "");
+        return far > 0 ? far + (far == 1 ? " friend" : " friends") + " over the internet" : watches.status;
     }
     int talkingTo() { return talkTo; }
     int talkerColour() { return talker == 0 ? 0 : friend(talker, null).colour; }
@@ -519,9 +529,9 @@ public final class PhoneRadio extends Service {
     List<Friend> friends() { synchronized (friends) { return new ArrayList<>(friends.values()); } }
 
     String describe(Friend f) {
-        boolean out = watch.isOut(f.id) || f.heard == 0;
+        boolean out = watch.isOut(f.id) || f.heard == 0, internet = f.internet || mail != null && mail.online(f.id);
         FriendWatch.Range r = watch.range(f.id);
-        String s = f.heard == 0 ? "Reached over the internet" : out ? "Out of range" + (f.internet ? ", reached over the internet" : "") : r == FriendWatch.Range.THROUGH_A_FRIEND ? "In range through a friend" : r == FriendWatch.Range.WEAK ? "Signal is weak" : "In range";
+        String s = f.heard == 0 ? "Reached over the internet" : out ? "Out of range" + (internet ? ", reached over the internet" : "") : r == FriendWatch.Range.THROUGH_A_FRIEND ? "In range through a friend" : r == FriendWatch.Range.WEAK ? "Signal is weak" : "In range";
         String a = away(f);
         if (!a.isEmpty()) {
             long age = (now() - f.placed) / 1000;

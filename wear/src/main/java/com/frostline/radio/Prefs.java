@@ -52,11 +52,11 @@ final class Prefs {
             case CH: return 1;
             case MIC: return 2;
             case VOICE: return 3;
-            case NOISE: return 2;
+            case NOISE: case DATA: return 2;
             case SIZE: return 3;
             case MAXTALK: return 3;
             case HAPTIC: case TALK_TONE: case END_TONE: case WIND:
-            case GPS_RATE: case SHARE_POS: case AUTO_SEND: case RELAY: case AUTO_REPLY: case BACKDROP: case DATA: return 1;
+            case GPS_RATE: case SHARE_POS: case AUTO_SEND: case RELAY: case AUTO_REPLY: case BACKDROP: return 1;
             default: return 0;
         }
     }

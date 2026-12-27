@@ -55,4 +55,7 @@ real topography behind. Buttons, rows and panels are the same rounded cap (`Key`
 - Dots: `FriendDot` glides in a straight line to where a friend will be. Within GPS error (15 m or more) it holds still and breathes.
 - An open talk screen asks the five nearest friends for quick positions: T_FIND with body 2, which never buzzes them. 4.3 buzzes once.
 - Phone radio: same mesh, own rider id, off until turned on. Its Wi-Fi Aware link (phones only, no voice) runs only while somebody is missing.
-- Internet last: `Mail` swaps sealed notes with a Cloudflare Worker for about a second, at most every 5 minutes, only with a group code, never voice, 1 MB a day.
+- Internet last, and only with a group code (`Mail`, 4.6). While somebody is missing it keeps one WebSocket open to the relay (`Live`, `relay/`): notes arrive at once, and calls and help calls go to friends out of Bluetooth range. Below 20% battery it closes and swaps every 5 minutes instead (`NetLink`). With everybody in range it looks in the mailbox every 15 minutes.
+- Calls carry a list of who needs them (online and not heard over Bluetooth), three 40 ms pieces to a message. A speaker who is online sends for themselves; otherwise the lowest rider id online nearby does. Whoever receives passes it on over Bluetooth, so one person's data serves everybody beside them.
+- Daily mobile data: Off, 1 MB (notes only), 50 MB (default) or 200 MB. Wi-Fi isn't counted. The last megabyte is kept for notes.
+- Help calls go over the line only live, never from the mailbox: an old one must not raise an alarm.

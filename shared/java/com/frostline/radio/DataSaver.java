@@ -1,40 +1,31 @@
 package com.frostline.radio;
 
-/**
- * Decides what may use the internet. Bluetooth always comes first and is free. Mobile data carries
- * only tiny messages, only when Bluetooth can't reach someone, and stops at a daily limit.
- */
-public final class DataSaver {
-    public enum Kind { HELP, MEET, QUICK, POSITION, VOICE, MAP, UPDATE }
-    public enum Mode { NEVER, SMALL_MESSAGES, EVERYTHING }   // the setting; default SMALL_MESSAGES
+import java.util.TimeZone;
 
-    private static final long POSITION_GAP_MS = 5 * 60_000L, DAY_MS = 86_400_000L;
-    private final long dailyLimit;
-    private long day = -1, used, lastPosition = -POSITION_GAP_MS;
+/** Counts mobile data and keeps it under the daily limit. Wi-Fi is free. The last megabyte of a day is for messages, never voice. */
+final class DataSaver {
+    static final int OFF = 0;
+    /** What the setting means: Off, 1 MB, 50 MB, 200 MB a day. */
+    static final long[] LIMIT = {0, 1_000_000, 50_000_000, 200_000_000};
+    private static final long FOR_MESSAGES = 1_000_000, DAY_MS = 86_400_000L;
 
-    public DataSaver(long dailyLimitBytes) { dailyLimit = dailyLimitBytes; }
+    private long day, used;
 
-    /** outOfRange: at least one person it is meant for can't be reached by Bluetooth. metered: not on Wi-Fi. */
-    public synchronized boolean allow(Kind k, boolean outOfRange, boolean metered, Mode mode, int bytes, long wallClock) {
-        if (k == Kind.HELP) return true;                  // help always goes out every way it can
-        if (k == Kind.MAP || k == Kind.UPDATE) return !metered;
-        if (!outOfRange) return false;                    // Bluetooth already did it
-        if (!metered) return true;
-        if (mode == Mode.NEVER) return false;
-        roll(wallClock);
-        if (mode == Mode.SMALL_MESSAGES) {
-            if (k == Kind.VOICE || used + bytes > dailyLimit) return false;
-            if (k == Kind.POSITION && wallClock - lastPosition < POSITION_GAP_MS) return false;
-        }
-        return true;
+    DataSaver(long day, long used) { this.day = day; this.used = used; }
+
+    synchronized boolean message(int mode, boolean metered, int bytes, long t) {
+        if (mode == OFF) return false;
+        roll(t);
+        return !metered || used + bytes <= LIMIT[mode];
     }
-
-    /** Count what was really sent and received, including connection overhead. */
-    public synchronized void used(Kind k, int bytes, boolean metered, long wallClock) {
-        roll(wallClock);
-        if (metered) used += bytes;
-        if (k == Kind.POSITION) lastPosition = wallClock;
+    synchronized boolean voice(int mode, boolean metered, long t) {
+        if (mode == OFF) return false;
+        roll(t);
+        return !metered || used < LIMIT[mode] - FOR_MESSAGES;
     }
-    public synchronized long usedToday(long wallClock) { roll(wallClock); return used; }
-    private void roll(long t) { long d = t / DAY_MS; if (d != day) { day = d; used = 0; } }
+    /** What was really sent and received, wrapping included. */
+    synchronized void used(int bytes, boolean metered, long t) { roll(t); if (metered) used += bytes; }
+    synchronized long usedToday(long t) { roll(t); return used; }
+    synchronized long day() { return day; }
+    private void roll(long t) { long d = (t + TimeZone.getDefault().getOffset(t)) / DAY_MS; if (d != day) { day = d; used = 0; } }
 }

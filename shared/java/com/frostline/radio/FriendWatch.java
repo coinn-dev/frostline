@@ -54,6 +54,8 @@ public final class FriendWatch {
     public synchronized void linked(int id, String name, long now) { heard(id, name, true, now); rider(id).linked = true; }
 
     public synchronized boolean isOut(int id) { Rider r = friends.get(id); return r != null && r.out; }
+    /** Heard over Bluetooth, directly or through somebody, and not lost since. */
+    public synchronized boolean near(int id) { Rider r = friends.get(id); return r != null && r.heard >= 0 && !r.out && r.dropped < 0; }
     public synchronized boolean anyoneOut() { for (Rider r : friends.values()) if (r.out) return true; return false; }
 
     public synchronized void linkLost(int id, long now) {

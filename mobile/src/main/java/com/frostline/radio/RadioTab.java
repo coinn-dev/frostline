@@ -88,8 +88,11 @@ final class RadioTab implements SensorEventListener {
         });
         row(set, "Friends see where I am", PhoneRadio.flag(a, "share") ? "While the radio is on" : "Off", v -> flip("share"));
         long used = s == null ? 0 : s.dataUsed();
-        row(set, "Mobile data", !PhoneRadio.flag(a, "data") ? "Off" : code.isEmpty() ? "Needs a group code" : "Small messages only" + (used > 0 ? ", " + (used + 999) / 1000 + " KB today" : ""), v -> flip("data"));
-        TextView why = a.text("Used only when a friend is out of range, never for voice, and at most 1 MB a day.", 13, a.T2, PhoneActivity.REG);
+        row(set, "Mobile data a day", PhoneRadio.data(a) == 0 ? "Off" : code.isEmpty() ? "Needs a group code" : LIMITS[PhoneRadio.data(a)] + (used > 0 ? String.format(Locale.US, ", %.1f used", used / 1e6) : ""), v -> {
+            p.edit().putInt("dataLimit", (PhoneRadio.data(a) + 1) % LIMITS.length).apply();       // the radio reads it by itself within 15 s
+            a.build();
+        });
+        TextView why = a.text("Used only when a friend is out of range. An hour of talking is about 15 MB. Wi-Fi doesn't count.", 13, a.T2, PhoneActivity.REG);
         why.setLineSpacing(0, 1.3f);
         set.addView(why, a.gap(10));
         if (s != null) set.addView(a.button("Radio off", false, v -> {
@@ -121,6 +124,8 @@ final class RadioTab implements SensorEventListener {
         start();
         draw();
     }
+
+    private static final String[] LIMITS = {"Off", "1 MB, messages only", "50 MB, with voice", "200 MB, with voice"};
 
     private void row(LinearLayout card, String name, String value, View.OnClickListener l) {
         LinearLayout r = column();

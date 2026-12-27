@@ -328,6 +328,7 @@ public class RadioService extends Service implements Tracker.Sink {
         bridge.apply(false);
         if (wasTracking) setTracking(false);
         dropAll();
+        group.stop();
         state = OFF;
         status = why;
         publish();
@@ -1010,8 +1011,15 @@ public class RadioService extends Service implements Tracker.Sink {
         ByteBuffer.wrap(payload).putInt(myId).putShort((short) s).put((byte) TTL).putInt(target);
         if (len > 0) System.arraycopy(body, 0, payload, MESH_HDR, len);
         if (type == T_START) voiceRadio(true); else if (type == T_END) voiceRadio(false);
-        sendAll(pack(type, payload, MESH_HDR), null, type == T_AUDIO || type == T_NOTE && VoicePack.isVoice(body, 0, len));
+        byte[] f = pack(type, payload, MESH_HDR);
+        sendAll(f, null, type == T_AUDIO || type == T_NOTE && VoicePack.isVoice(body, 0, len));
         if (type <= T_END) bridge.mesh(type, myId, s, target, body, 0, len);
+        if (goesFar(type, body, 0, len)) group.say(unframe(f));
+    }
+
+    /** What the internet passes on at once: calls and help calls. Notes have their own way there. */
+    private static boolean goesFar(int kind, byte[] b, int off, int len) {
+        return kind >= T_START && kind <= T_END || kind == T_HELP || kind == T_NOTE && VoicePack.isVoice(b, off, len);
     }
 
     // ================================================================ help and low battery
@@ -1034,10 +1042,12 @@ public class RadioService extends Service implements Tracker.Sink {
             helpZello = 0;
             buzz(500);
             helpTick.run();
+            group.again();
         } else if (helping) {
             helping = false;
             if (helpLock.isHeld()) helpLock.release();
             sendHelp(HELP_OFF, 0);
+            main.postDelayed(group::again, 2_000);                  // after the all-clear has gone out
         }
     }
 
@@ -1229,6 +1239,13 @@ public class RadioService extends Service implements Tracker.Sink {
         if (from != null && origin > 0) group.heard(origin, hops == 1);
         if (kind == T_NOTE && from != null && kind != type && plainLen > MESH_HDR + 1 && plain[MESH_HDR + 1] != Note.HELLO && plain[MESH_HDR + 1] != Note.VOICE) group.carry(type, buf, len);          // one watch with internet serves everybody nearby
 
+        if (from != null && kind != type && goesFar(kind, plain, MESH_HDR, plainLen - MESH_HDR)) {
+            byte[] p = new byte[len + 1];
+            p[0] = (byte) type;
+            System.arraycopy(buf, 0, p, 1, len);
+            group.say(p);
+        }
+
         // pass it on first (so playback never delays the rest of the group)
         if (ttl > 1 && peers.size() > (from == null ? 0 : 1) && Prefs.get(this, Prefs.RELAY) == 1) {
             byte[] f = frame(type, buf, len);
@@ -1371,6 +1388,7 @@ public class RadioService extends Service implements Tracker.Sink {
         if (!forMe || rxOrigin != origin) return;
         if ((short) (s - rxLastSeq) <= 0) return;           // late copy via a slower path: skip
         rxLastSeq = s;
+        if (note) group.speaksOpus(origin);
         lastRxAt = SystemClock.uptimeMillis();
         playAudio(buf, off, len, note);
     }
@@ -1467,7 +1485,7 @@ public class RadioService extends Service implements Tracker.Sink {
 
     // ================================================================ transmit
 
-    public boolean isLinked() { return !peers.isEmpty() || bridge.online(); }
+    public boolean isLinked() { return !peers.isEmpty() || bridge.online() || group.canTalkFar(); }
 
     public boolean isTalking() { return tx; }
 
@@ -1836,6 +1854,15 @@ public class RadioService extends Service implements Tracker.Sink {
         if (running && p.length > MESH_HDR && (p[0] & ~Seal.FLAG) == T_NOTE) onMesh(null, p[0] & 0xFF, java.util.Arrays.copyOfRange(p, 1, p.length), p.length - 1, injectPcm);
     }
 
+    private final short[] livePcm = new short[1024];
+
+    /** A piece of a call or a help call from the internet, on its own thread: played here and passed on to friends beside me. */
+    void fromLive(byte[] p) {
+        int kind = p[0] & ~Seal.FLAG;
+        if (!running || p.length <= MESH_HDR || (p[0] & Seal.FLAG) == 0 || !(kind >= T_START && kind <= T_END || kind == T_HELP || kind == T_NOTE)) return;
+        onMesh(null, p[0] & 0xFF, java.util.Arrays.copyOfRange(p, 1, p.length), p.length - 1, kind == T_NOTE ? injectPcm : livePcm);
+    }
+
     static byte[] unframe(byte[] f) {                       // type + length + rest  ->  type + rest
         byte[] p = new byte[f.length - 2];
         p[0] = f[0];
@@ -1879,7 +1906,7 @@ public class RadioService extends Service implements Tracker.Sink {
             telling.set(false);
             Listener l = listener;
             if (l != null) l.onRadio(snapshot());
-            String st = peers.isEmpty() && bridge.online() ? "On Zello" : status;
+            String st = peers.isEmpty() && bridge.online() ? "On Zello" : farStatus();
             String text = Ui.ch(channel) + " · " + (tracker.on ? "Recording · " : "") + st;
             if (running && !text.equals(lastNotif)) {
                 lastNotif = text;
@@ -1887,14 +1914,22 @@ public class RadioService extends Service implements Tracker.Sink {
             }
     }
 
+    /** The usual line, or who the internet reaches. */
+    private String farStatus() {
+        int n = group.farOnline();
+        if (n == 0) return status;
+        return peers.isEmpty() ? n + (n == 1 ? " friend" : " friends") + " over the internet" : status + ", " + n + " online";
+    }
+
     private Snapshot snapshot() {
             Snapshot s = new Snapshot();
             s.state = state;
             s.channel = channel;
             s.zello = !bridge.wanted() ? 0 : bridge.online() ? 2 : 1;
-            s.peers = Math.max(peers.size(), s.zello == 2 ? 1 : 0);
+            boolean far = peers.isEmpty() && group.canTalkFar();
+            s.peers = Math.max(peers.size(), s.zello == 2 || far ? 1 : 0);
             s.group = groupSize();
-            s.status = peers.isEmpty() && s.zello == 2 ? "On Zello" : status;
+            s.status = peers.isEmpty() && s.zello == 2 ? "On Zello" : farStatus();
             s.coded = seal != null;
             s.standby = standby;
             long recent = System.currentTimeMillis() - HEARD_MS;

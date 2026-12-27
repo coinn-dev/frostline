@@ -122,5 +122,8 @@ final class WebSock {
         out.flush();
     }
 
+    /** How long silence is fine. The default suits a line that is pinged every 30 s. */
+    void patience(int ms) throws IOException { sock.setSoTimeout(ms); }
+
     void close() { try { sock.close(); } catch (IOException ignored) { } }
 }
