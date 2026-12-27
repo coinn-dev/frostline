@@ -19,7 +19,7 @@ import android.view.WindowManager;
 import java.util.ArrayList;
 import java.util.List;
 
-public class MainActivity extends Activity implements RadioService.Listener, RadioFaceView.Callbacks {
+public class MainActivity extends Activity implements RadioService.Listener, RadioFaceView.Callbacks, android.hardware.SensorEventListener {
 
     private static final int MAX_CH = 16;
     private final Handler h = new Handler(Looper.getMainLooper());
@@ -64,11 +64,15 @@ public class MainActivity extends Activity implements RadioService.Listener, Rad
     @Override protected void onStart() {
         super.onStart();
         RadioService.setListener(this);
+        front = true;
+        compass();
     }
 
     @Override protected void onStop() {
         if (pttHeld || pendingStart) onPttUp();
         RadioService.setListener(null);
+        front = false;
+        compass();
         super.onStop();
     }
 
@@ -122,10 +126,62 @@ public class MainActivity extends Activity implements RadioService.Listener, Rad
     @Override public void onRadio(RadioService.Snapshot s) {
         snap = s;
         face.setSnapshot(s);
+        compass();
         boolean keepOn = Prefs.get(this, Prefs.KEEP_ON) == 1 && s.peers > 0;
         if (keepOn) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
     }
+
+    // ---------------------------------------------------------------- which way friends are
+
+    private static final long ASK_MS = 25_000;
+    private final float[] rot = new float[9], out = new float[9], ori = new float[3];
+    private boolean front, turning;
+    private float heading = Float.NaN, north;
+    private long drawn, northAt;
+
+    /** On only while this screen is open and there is somebody to point at. */
+    private void compass() {
+        boolean want = front && snap != null && snap.people.length > 0;
+        if (want == turning) return;
+        turning = want;
+        android.hardware.SensorManager sm = getSystemService(android.hardware.SensorManager.class);
+        h.removeCallbacks(ask);
+        if (!want) { sm.unregisterListener(this); heading = Float.NaN; face.turn(Float.NaN); return; }
+        android.hardware.Sensor c = sm.getDefaultSensor(android.hardware.Sensor.TYPE_ROTATION_VECTOR);
+        if (c == null) c = sm.getDefaultSensor(android.hardware.Sensor.TYPE_GEOMAGNETIC_ROTATION_VECTOR);
+        if (c != null) sm.registerListener(this, c, 33_000);
+        h.postDelayed(ask, 2_000);                            // a glance at the clock asks nobody for anything
+    }
+
+    private final Runnable ask = new Runnable() {
+        @Override public void run() {
+            RadioService s = RadioService.get();
+            if (s != null) s.askNear();
+            h.postDelayed(this, ASK_MS);
+        }
+    };
+
+    @Override public void onSensorChanged(android.hardware.SensorEvent e) {
+        android.hardware.SensorManager.getRotationMatrixFromVector(rot, e.values);
+        boolean flipped = getDisplay() != null && getDisplay().getRotation() == android.view.Surface.ROTATION_180;      // buttons on the left
+        android.hardware.SensorManager.remapCoordinateSystem(rot, flipped ? android.hardware.SensorManager.AXIS_MINUS_X : android.hardware.SensorManager.AXIS_X,
+                flipped ? android.hardware.SensorManager.AXIS_MINUS_Y : android.hardware.SensorManager.AXIS_Y, out);
+        float az = (float) Math.toDegrees(android.hardware.SensorManager.getOrientation(out, ori)[0]);
+        heading = Float.isNaN(heading) ? az : FindActivity.wrap(heading + 0.3f * FindActivity.wrap(az - heading));
+        long now = android.os.SystemClock.uptimeMillis();
+        if (now - drawn < (Prefs.saver(this) ? 90 : 33)) return;
+        drawn = now;
+        RadioService s = RadioService.get();
+        android.location.Location me = s == null ? null : s.myFix();
+        if (me != null && (northAt == 0 || now - northAt > 600_000)) {               // compass north is up to 20 degrees off map north
+            northAt = now;
+            north = new android.hardware.GeomagneticField((float) me.getLatitude(), (float) me.getLongitude(), (float) me.getAltitude(), System.currentTimeMillis()).getDeclination();
+        }
+        face.turn(heading + north);
+    }
+
+    @Override public void onAccuracyChanged(android.hardware.Sensor x, int a) { }
 
     // ---------------------------------------------------------------- push-to-talk
 

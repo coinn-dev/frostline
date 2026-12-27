@@ -1,0 +1,237 @@
+package com.frostline.radio;
+
+import android.location.Location;
+import android.os.Handler;
+import android.os.SystemClock;
+import android.util.Base64;
+
+import java.nio.ByteBuffer;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Random;
+import java.util.Set;
+
+/**
+ * Who is in range and who isn't, short messages, and the meeting point. All of it goes over the mesh as Notes, which 4.3
+ * watches pass on but don't show. Main thread, except heard(), place() and carry().
+ */
+final class Group {
+    static final class Line { final long at = System.currentTimeMillis(); final String who, text; Line(String w, String t) { who = w; text = t; } }
+
+    private final RadioService s;
+    private final Handler h;
+    private volatile FriendWatch watch = new FriendWatch();
+    private final Mailbag bag = new Mailbag();
+    final MeetPoint meet = new MeetPoint();
+    private final Set<Integer> able = Collections.synchronizedSet(new HashSet<>());     // friends whose Frostline can answer a note
+    private final ArrayDeque<Line> lines = new ArrayDeque<>();
+    private final Mail mail;
+    private long lastSaid, startedAt;
+    private int lastMessage;
+
+    Group(RadioService s, Handler h) {
+        this.s = s;
+        this.h = h;
+        mail = new Mail(s, h, Prefs.sp(s), this::seen, s::fromMail);
+    }
+
+    // ---- life
+
+    void start() { startedAt = now(); reset(); tick.run(); }
+
+    /** Another channel or group code. */
+    void reset() {
+        watch = new FriendWatch();
+        able.clear();
+        String k = Prefs.sp(s).getString("groupKey", "");
+        mail.group(k.isEmpty() ? null : Base64.decode(k, Base64.NO_WRAP), s.id());
+    }
+
+    void leave() { if (s.linkedAny()) s.sendNote(Note.hello(id(), Note.RADIO_LEAVING), 0); }
+
+    private final Runnable tick = this::tickRun;
+    private void tickRun() {
+        if (s.linkedAny() && now() - lastSaid >= FriendWatch.HELLO_EVERY_MS - 5_000) hello(0);
+        check();
+        boolean apart = apart();
+        mail.tick(apart, Prefs.get(s, Prefs.DATA) == 1);
+        s.later(tick, apart && Prefs.get(s, Prefs.DATA) == 1 && !Prefs.code(s).isEmpty() ? 60_000 : FriendWatch.HELLO_EVERY_MS);
+    }
+    private boolean apart() { return watch.anyoneOut() || !s.linkedAny() && now() - startedAt > 60_000; }
+
+    private void hello(int flags) { s.sendNote(Note.hello(id(), flags), 0); lastSaid = now(); }
+
+    // ---- who is where
+
+    void heard(int id, boolean direct) { watch.heard(id, null, direct, now()); }
+
+    void linked(int id, String name) {
+        watch.linked(id, name, now());
+        hello(Note.ANSWER_ME);
+        check();
+    }
+
+    void lost(int id) {
+        watch.linkLost(id, now());
+        if (s.linkedAny()) hello(Note.ANSWER_ME);           // still there, through somebody else?
+        s.later(look, 20_500);
+    }
+    private final Runnable look = this::check;
+
+    void place(int id, String name, double lat, double lon, double alt, int kmh) {
+        watch.heard(id, name, false, now());
+        watch.position(id, lat, lon, alt, now());
+        h.post(() -> { if (meet.position(id, lat, lon, 10, now())) arrived(name); });
+    }
+
+    void me(Location l) {
+        watch.myPosition(l.getLatitude(), l.getLongitude(), l.hasAltitude() ? l.getAltitude() : 0, now());
+        Note m = meet.active(now());
+        if (m != null && meet.position(s.id(), l.getLatitude(), l.getLongitude(), l.hasAccuracy() ? l.getAccuracy() : 15, now())) {
+            share(Note.about(Note.ARRIVED, id(), m.id));
+            s.buzz(80);
+            done();
+        }
+    }
+
+    boolean isOut(int id) { return watch.isOut(id); }
+
+    private void check() {
+        for (FriendWatch.Event e : watch.check(null, Float.NaN, now())) {
+            boolean away = e.what == FriendWatch.What.OUT_OF_RANGE || e.what == FriendWatch.What.YOU_ARE_OUT_OF_RANGE;
+            if (e.what == FriendWatch.What.BACK) for (Note n : bag.friendBack(e.rider, now())) send(n, e.rider);
+            if (away) { s.look(); s.buzz(e.what == FriendWatch.What.OUT_OF_RANGE ? 250 : 400); }
+            if (away || e.what == FriendWatch.What.LEFT_BEHIND) {
+                add("", e.text);
+                s.tellGroup(e.what == FriendWatch.What.LEFT_BEHIND ? "Left behind?" : "Out of range", e.text);
+            } else if (e.what != FriendWatch.What.BACK) add("", e.text);
+        }
+        s.changed();
+    }
+
+    // ---- messages
+
+    /** false: nobody to hold it for. */
+    boolean quick(int which) {
+        Note n = Note.quick(id(), which);
+        lastMessage = n.id;
+        add("You", Note.QUICK_TEXT[which]);
+        share(n);
+        return s.linkedAny() || !able.isEmpty();
+    }
+
+    /** false: no position yet. */
+    boolean meetHere() {
+        Location l = s.myFix();
+        if (l == null || SystemClock.elapsedRealtimeNanos() - l.getElapsedRealtimeNanos() > 60_000_000_000L) return false;
+        Note n = Note.meet(id(), l.getLatitude(), l.getLongitude(), "");
+        lastMessage = n.id;
+        meet.set(n, now());
+        add("You", "Meet here");
+        share(n);
+        s.changed();
+        return true;
+    }
+
+    void endMeet() {
+        Note m = meet.active(now());
+        if (m == null) return;
+        meet.clear(m.id);
+        share(Note.about(Note.MEET_CLEAR, id(), m.id));
+        s.changed();
+    }
+
+    /** "Waiting for Sam" under the last message, or "" when everybody who can answer has it. */
+    String waiting() {
+        List<String> names = new ArrayList<>();
+        for (int id : bag.stillWaiting(lastMessage)) names.add(name(id));
+        return names.isEmpty() ? "" : "Waiting for " + String.join(", ", names);
+    }
+
+    private String name(int id) { RadioService.Friend f = s.friendById(id); return f != null ? f.name : Prefs.contactName(s, id); }
+
+    List<Line> lines() { return new ArrayList<>(lines); }
+
+    private void add(String who, String text) { lines.addFirst(new Line(who, text)); if (lines.size() > 12) lines.removeLast(); }
+
+    private void share(Note n) {
+        bag.add(n, new ArrayList<>(able), now());
+        send(n, 0);
+        retryLater();
+    }
+    private void send(Note n, int to) { mail.offer(s.sendNote(n, to)); lastSaid = now(); }
+    private void retryLater() {
+        long t = bag.nextCheck();
+        if (t >= 0) h.postDelayed(() -> { for (Note n : bag.retry(now())) send(n, 0); retryLater(); }, Math.max(100, t - now()));
+    }
+
+    void note(int from, Note n, boolean internet) {
+        able.add(from);
+        if (!internet) watch.speaks(from);
+        RadioService.Friend f = s.friendById(from);
+        String name = name(from);
+        long age = n.kind == Note.QUICK || n.kind == Note.MEET || n.kind == Note.SEEN ? Math.max(0, Note.clock() - n.about) : 0;
+        switch (n.kind) {
+            case Note.HELLO:
+                if ((n.value & Note.RADIO_LEAVING) != 0) watch.left(from);
+                else if ((n.value & Note.ANSWER_ME) != 0 && !internet) h.postDelayed(() -> { if (s.linkedAny()) hello(0); }, new Random().nextInt(1_500));
+                return;
+            case Note.ACK: bag.acked(n.about, from); break;
+            case Note.ARRIVED: meet.arrived(from, n.about); arrived(name); break;
+            case Note.SEEN:
+                if (f != null && System.currentTimeMillis() - age * 1000 > f.posTime) { f.lat = n.lat; f.lon = n.lon; f.posTime = System.currentTimeMillis() - age * 1000; }
+                break;
+            default:
+                if (bag.isNew(n) && age < (n.kind == Note.QUICK ? 1_800 : 10_800)) {
+                    String late = age > 90 ? " (" + age / 60 + " min ago)" : "";
+                    if (n.kind == Note.QUICK) tell(name, Note.QUICK_TEXT[n.value] + late);
+                    else if (n.kind == Note.MEET) { if (meet.set(n.aged((int) age), now())) tell(name, "Meet here" + how() + late); }
+                    else if (n.kind == Note.MEET_CLEAR) { meet.clear(n.about); add(name, "Cleared the meeting point"); }
+                }
+                byte[] ack = s.sendNote(Note.about(Note.ACK, id(), n.id), from);
+                if (internet) mail.offer(ack);
+        }
+        s.changed();
+    }
+
+    private String how() {
+        Location l = s.myFix();
+        return l == null ? "" : ", " + Ui.dist(meet.metres(l.getLatitude(), l.getLongitude())) + " away";
+    }
+
+    private void tell(String who, String text) {
+        add(who, text);
+        s.buzz(200);
+        s.tellGroup(who, text);
+    }
+
+    private void arrived(String name) { add(name, "Is at the meeting point"); done(); s.changed(); }
+
+    private void done() {
+        Set<Integer> all = new HashSet<>();
+        all.add(s.id());
+        long recent = System.currentTimeMillis() - 10 * 60_000L;
+        for (RadioService.Friend f : s.friends()) if (f.id > 0 && f.time > recent) all.add(f.id);
+        if (meet.finished(all)) tell("Meeting point", "Everyone's here");
+    }
+
+    // ---- internet, last
+
+    /** A friend's message passes through here: if somebody is missing, it goes to the mailbox too. Any thread. */
+    void carry(int type, byte[] rest, int len) {
+        byte[] p = ByteBuffer.allocate(len + 1).put((byte) type).put(rest, 0, len).array();
+        h.post(() -> mail.offer(p));
+    }
+
+    private byte[] seen() {
+        Location l = s.myFix();
+        if (l == null || Prefs.get(s, Prefs.SHARE_POS) != 1 || SystemClock.elapsedRealtimeNanos() - l.getElapsedRealtimeNanos() > 120_000_000_000L) return null;
+        return s.sendNote(Note.seen(id(), l.getLatitude(), l.getLongitude(), Prefs.myName(s)), 0);
+    }
+
+    private static int id() { return new Random().nextInt(); }
+    private static long now() { return SystemClock.elapsedRealtime(); }
+}

@@ -14,10 +14,10 @@ real topography behind. Buttons, rows and panels are the same rounded cap (`Key`
 ## Layout
 - Radio: who / talk key / MAP and MENU. The touch zones are full-width bands, bigger than the keys.
 - Map: top block = speed or resort name, side keys = zoom, bottom block = record. Away from the resort the map centres on the resort.
-- Lists: small setting name, large value, 60dp minimum. Phone: four tabs, Trip, Maps, Days, Setup.
+- Lists: small setting name, large value, 60dp minimum. Phone: five tabs, Radio, Trip, Maps, Days, Setup. On Radio the talk key stays above the tabs.
 
 ## Battery and motion
-- No animation. The radio redraws on state change; while talking, once a second for the clock.
+- The talk screen moves only the ring of friends, at most 30 times a second, and only while it is open and a dot really moved. All else redraws on change.
 - Maximum saving mode: low-power Bluetooth from the start, rare rescans, GPS every 5 s, positions every 30 s.
 
 ## Terrain map packs
@@ -29,7 +29,7 @@ real topography behind. Buttons, rows and panels are the same rounded cap (`Key`
   All of it is one cached bitmap; only you, friends, your track and the plates are drawn live.
 
 ## Voice
-- Send: wind high-pass, NoiseCut (spectral suppression), Loud (levelling), codec. Receive: Loud (presence, levelling, limiter), full watch volume.
+- Send: wind high-pass, NoiseCut (spectral suppression), QuietGate (closes between words), SmoothVolume (levelling, no clipping), codec. Receive: `Listen` (presence, gate, levelling, limiter), full watch volume.
 
 ## Find
 - One arrow, one distance. Screen fills with the main colour and the wrist clicks when you face them. Inside GPS error it says "Close by" instead of pointing.
@@ -46,3 +46,11 @@ real topography behind. Buttons, rows and panels are the same rounded cap (`Key`
 - `Bridge` adds Zello friends to the mesh as riders with negative ids. Nothing from a negative id goes back to Zello, and calls between two Galaxy riders never leave the mesh.
 - Beacon `T_BRIDGE` every 8 s: the lowest id that is online bridges, others stand by.
 - The private key stays encrypted on the phone; the watch gets a 30-day token, renewed over `/askzello`.
+
+## Group (4.4)
+- `Note` messages travel as packet type 9, which 4.3 relays and ignores (type 9 is also the DEV test report: a note starts with byte 1, a report is text).
+- Hello every 2 minutes when idle, so silence means something. A lost direct link is reported after 20 s unless they answer through somebody else.
+- Dots: `FriendDot` glides in a straight line to where a friend will be. Within GPS error (15 m or more) it holds still and breathes.
+- An open talk screen asks the five nearest friends for quick positions: T_FIND with body 2, which never buzzes them. 4.3 buzzes once.
+- Phone radio: same mesh, own rider id, off until turned on. Its Wi-Fi Aware link (phones only, no voice) runs only while somebody is missing.
+- Internet last: `Mail` swaps sealed notes with a Cloudflare Worker for about a second, at most every 5 minutes, only with a group code, never voice, 1 MB a day.

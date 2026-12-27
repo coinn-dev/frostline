@@ -33,15 +33,17 @@ public class PhoneActivity extends Activity {
     private static final String GPX = "application/gpx+xml";
 
     // the rider's colours, shared with the watch (see Look)
-    private int BG, S1, S2, S3, EDGE, T1, T2, T3, ACCENT, ON_ACCENT, ACCENT_TEXT;
-    private static final Typeface KEY = Typeface.create("sans-serif-condensed", Typeface.BOLD);
-    private static final Typeface REG = Typeface.create("sans-serif", Typeface.NORMAL);
-    private static final Typeface MED = Typeface.create("sans-serif-medium", Typeface.NORMAL);
+    int BG, S1, S2, S3, EDGE, T1, T2, T3, ACCENT, ON_ACCENT, ACCENT_TEXT;
+    static final Typeface KEY = Typeface.create("sans-serif-condensed", Typeface.BOLD);
+    static final Typeface REG = Typeface.create("sans-serif", Typeface.NORMAL);
+    static final Typeface MED = Typeface.create("sans-serif-medium", Typeface.NORMAL);
 
-    private static final String[] TABS = {"Trip", "Maps", "Days", "Setup"};
+    private static final String[] TABS = {"Radio", "Trip", "Maps", "Days", "Setup"};
+    static final int RADIO = 0, TRIP = 1, MAPS = 2, DAYS = 3, SETUP = 4;
     private int tab;
     private ScrollView scroll;
-    private LinearLayout frame, bar;
+    private LinearLayout frame, bar, dock;                 // dock: the talk key, above the tabs
+    private final RadioTab radio = new RadioTab(this);
     private String watchName;                         // null = not connected
     private final android.content.SharedPreferences.OnSharedPreferenceChangeListener onStore = (p, k) -> {
         // the watch confirmed a map, or its colours changed
@@ -61,6 +63,9 @@ public class PhoneActivity extends Activity {
         root.setPadding(dp(16), dp(20), dp(16), dp(32));
         scroll.addView(root);
         frame.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        dock = new LinearLayout(this);
+        dock.setOrientation(LinearLayout.VERTICAL);
+        frame.addView(dock, new LinearLayout.LayoutParams(-1, -2));
         bar = new LinearLayout(this);
         frame.addView(bar, new LinearLayout.LayoutParams(-1, -2));
         frame.setOnApplyWindowInsetsListener((v, in) -> {      // Android 15 draws behind the system bars
@@ -68,7 +73,7 @@ public class PhoneActivity extends Activity {
             return in.consumeSystemWindowInsets();
         });
         setContentView(frame);
-        tab = Store.sp(this).getInt("tab", 0);
+        tab = Store.sp(this).getInt("tab5", RADIO);
         if (Build.VERSION.SDK_INT >= 33
                 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
             requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 1);
@@ -78,6 +83,7 @@ public class PhoneActivity extends Activity {
 
     @Override protected void onStart() {
         super.onStart();
+        shown = true;
         Store.sp(this).registerOnSharedPreferenceChangeListener(onStore);
         com.google.android.gms.wearable.Wearable.getNodeClient(this).getConnectedNodes().addOnSuccessListener(ns -> {
             watchName = ns.isEmpty() ? null : ns.get(0).getDisplayName();
@@ -85,7 +91,13 @@ public class PhoneActivity extends Activity {
         });
     }
 
+    private boolean shown;
+
+    @Override public void onRequestPermissionsResult(int code, String[] p, int[] r) { radio.answered(code); }
+
     @Override protected void onStop() {
+        shown = false;
+        radio.stop();
         Store.sp(this).unregisterOnSharedPreferenceChangeListener(onStore);
         super.onStop();
     }
@@ -105,9 +117,9 @@ public class PhoneActivity extends Activity {
                 ? View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR : 0);
     }
 
-    private void go(int t) {
+    void go(int t) {
         tab = t;
-        Store.sp(this).edit().putInt("tab", t).apply();
+        Store.sp(this).edit().putInt("tab5", t).apply();
         build();
         scroll.scrollTo(0, 0);
     }
@@ -117,7 +129,7 @@ public class PhoneActivity extends Activity {
         for (int i = 0; i < TABS.length; i++) {
             final int idx = i;
             boolean on = i == tab;
-            TextView t = text(TABS[i].toUpperCase(Locale.ROOT), 18, on ? ON_ACCENT : T1, KEY);
+            TextView t = text(TABS[i].toUpperCase(Locale.ROOT), 17, on ? ON_ACCENT : T1, KEY);
             t.setGravity(Gravity.CENTER);
             t.setMinHeight(dp(60));
             t.setSelected(on);
@@ -171,7 +183,7 @@ public class PhoneActivity extends Activity {
             if (d.isEmpty()) { Toast.makeText(this, "No events found in that file", Toast.LENGTH_LONG).show(); return; }
             trip = d;
             Trip.save(this, trip);
-            go(0);
+            go(TRIP);
             refreshTrip();
         } catch (Exception e) {
             Toast.makeText(this, "Couldn't read that file. Export your itinerary as .ics", Toast.LENGTH_LONG).show();
@@ -315,12 +327,15 @@ public class PhoneActivity extends Activity {
         card.addView(box);
     }
 
-    private int dp(float v) { return Math.round(v * getResources().getDisplayMetrics().density); }
+    int dp(float v) { return Math.round(v * getResources().getDisplayMetrics().density); }
 
     // ------------------------------------------------------------ screen
 
-    private void build() {
+    void build() {
         if (isFinishing()) return;
+        radio.stop();
+        dock.removeAllViews();
+        dock.setPadding(0, 0, 0, 0);
         colours();
         String typed = nameField == null ? Store.name(this) : nameField.getText().toString();
         root.removeAllViews();
@@ -338,9 +353,10 @@ public class PhoneActivity extends Activity {
         root.addView(head);
 
         switch (tab) {
-            case 1: mapsCard(); break;
-            case 2: daysTab(); break;
-            case 3: setupTab(typed); break;
+            case RADIO: if (shown) radio.show(root, dock); break;
+            case MAPS: mapsCard(); break;
+            case DAYS: daysTab(); break;
+            case SETUP: setupTab(typed); break;
             default: startCard(); tripCard();
         }
     }
@@ -351,9 +367,9 @@ public class PhoneActivity extends Activity {
                 told = Store.sp(this).getBoolean("told", false);
         if (name && fresh && told) return;
         LinearLayout card = card("Get ready");
-        todo(card, name, "Add your name", "So friends see who is calling", v -> go(3));
-        todo(card, fresh, seen ? "Update your watch" : "Put Frostline on your watch", seen ? "Takes a minute or two" : "Then open it there once", v -> go(3));
-        todo(card, told, "Invite your friends", "Galaxy Watch friends get this app, iPhone friends use Zello", v -> { Store.sp(this).edit().putBoolean("told", true).apply(); go(3); });
+        todo(card, name, "Add your name", "So friends see who is calling", v -> go(SETUP));
+        todo(card, fresh, seen ? "Update your watch" : "Put Frostline on your watch", seen ? "Takes a minute or two" : "No watch? Skip this and use the Radio tab", v -> go(SETUP));
+        todo(card, told, "Invite your friends", "Android and Galaxy Watch friends get this app, iPhone friends use Zello", v -> { Store.sp(this).edit().putBoolean("told", true).apply(); go(SETUP); });
         TextView t = text("Last step: on every watch, open Menu, Group code, and type the same number.", 14, T2, REG);
         t.setLineSpacing(0, 1.3f);
         t.setPadding(0, dp(14), 0, 0);
@@ -460,8 +476,8 @@ public class PhoneActivity extends Activity {
 
     private void friendsCard() {
         LinearLayout card = card("Friends");
-        card.addView(text("Galaxy Watch", 20, T1, KEY));
-        TextView t = text("Send them this app. Your watches then talk directly, with no signal needed.", 14, T2, REG);
+        card.addView(text("Android and Galaxy Watch", 20, T1, KEY));
+        TextView t = text("Send them this app. Phones and watches then talk directly, with no signal needed.", 14, T2, REG);
         t.setLineSpacing(0, 1.3f);
         t.setPadding(0, dp(6), 0, 0);
         card.addView(t);
@@ -880,7 +896,7 @@ msg = !r.haveRuns ? name + ": terrain sent, but the trail server is busy. Downlo
     // ------------------------------------------------------------ views
 
     /** A section card; header null = continues the section above. */
-    private LinearLayout card(String header) {
+    LinearLayout card(String header) {
         if (header != null) {
             TextView h = text(header.toUpperCase(Locale.ROOT), 22, T1, KEY);
             h.setPadding(0, dp(24), 0, dp(8));
@@ -902,13 +918,13 @@ msg = !r.haveRuns ? name + ": terrain sent, but the trail server is busy. Downlo
         return t;
     }
 
-    private LinearLayout.LayoutParams gap(int topDp) {
+    LinearLayout.LayoutParams gap(int topDp) {
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
         lp.setMargins(0, dp(topDp), 0, 0);
         return lp;
     }
 
-    private TextView text(String s, float sp, int color, Typeface tf) {
+    TextView text(String s, float sp, int color, Typeface tf) {
         TextView t = new TextView(this);
         t.setText(s);
         t.setTextSize(sp);
@@ -918,7 +934,7 @@ msg = !r.haveRuns ? name + ": terrain sent, but the trail server is busy. Downlo
         return t;
     }
 
-    private TextView button(String s, boolean primary, View.OnClickListener l) {
+    TextView button(String s, boolean primary, View.OnClickListener l) {
         TextView t = text(s.toUpperCase(Locale.ROOT), 18, primary ? ON_ACCENT : T1, KEY);
         t.setGravity(Gravity.CENTER);
         t.setPadding(dp(16), dp(11), dp(16), dp(15));

@@ -1,0 +1,59 @@
+package com.frostline.radio;
+
+import android.app.Activity;
+import android.os.Bundle;
+import android.view.MotionEvent;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.Toast;
+
+/** One tap sends a short message to everyone, or drops a meeting point. They get through when the wind drowns out voices. */
+public class MessagesActivity extends Activity {
+    private static final int[] ORDER = {0, 1, 5, 3, 2, 4, 6, 7};
+    private ScrollView sv;
+    private LinearLayout list;
+
+    @Override protected void onCreate(Bundle b) {
+        super.onCreate(b);
+        Ui.load(this);
+        sv = WearList.scroller(this);
+        sv.setBackground(Ui.backdropDrawable());
+        list = WearList.column(this);
+        sv.addView(list);
+        setContentView(sv);
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        sv.requestFocus();
+        RadioService s = RadioService.get();
+        if (s != null) s.live(35_000);                       // so "meet at my spot" has a position ready
+        build();
+    }
+
+    @Override public boolean onGenericMotionEvent(MotionEvent ev) { return WearList.rotary(sv, ev) || super.onGenericMotionEvent(ev); }
+
+    private void build() {
+        list.removeAllViews();
+        list.addView(WearList.title(this, "Messages"));
+        RadioService s = RadioService.get();
+        if (s == null) { list.addView(WearList.note(this, "Open the radio first")); return; }
+        java.util.List<Group.Line> lines = s.group.lines();
+        for (Group.Line l : lines.subList(0, Math.min(2, lines.size())))
+            list.addView(WearList.note(this, android.text.format.DateFormat.getTimeFormat(this).format(new java.util.Date(l.at)) + (l.who.isEmpty() ? " · " : " · " + l.who + ": ") + l.text));
+        String w = s.group.waiting();
+        if (!w.isEmpty()) list.addView(WearList.note(this, w + ". It sends when they are back in range"));
+        if (s.group.meet.active(android.os.SystemClock.elapsedRealtime()) != null)
+            list.addView(WearList.button(this, "Clear meeting point", true, () -> { s.group.endMeet(); build(); }));
+        else list.addView(WearList.button(this, "Meet at my spot", true, () -> {
+            if (s.group.meetHere()) finish();
+            else Toast.makeText(this, "No GPS yet. Try again in a moment", Toast.LENGTH_LONG).show();
+        }));
+        for (int i : ORDER) list.addView(WearList.button(this, Note.QUICK_TEXT[i], false, () -> {
+            boolean kept = s.group.quick(i);
+            Toast.makeText(this, s.linkedAny() ? "Sent" : kept ? "Saved. It sends when they are back in range" : "Nobody in range", Toast.LENGTH_SHORT).show();
+            finish();
+        }));
+        list.addView(WearList.note(this, "Friends need Frostline 4.4 to see messages"));
+    }
+}

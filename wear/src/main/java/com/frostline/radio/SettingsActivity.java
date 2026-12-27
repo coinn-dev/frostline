@@ -77,6 +77,7 @@ public class SettingsActivity extends Activity {
             help.setBackground(new Key(Ui.LIVE, WearList.dp(c, 8)));
             help.setTextColor(Ui.onColor(Ui.LIVE));
             list.addView(help);
+            list.addView(WearList.button(c, "Messages", false, () -> startActivity(new Intent(c, MessagesActivity.class))));
             list.addView(WearList.button(c, "Find a friend", false, () -> startActivity(new Intent(c, TalkToActivity.class).putExtra(TalkToActivity.EXTRA_FIND, true))));
             row("Group code", () -> Prefs.code(c).isEmpty() ? "Not set" : Prefs.code(c), () -> startActivity(new Intent(c, CodeActivity.class)), 0);
             choice("Call volume", Prefs.VOICE, VOLUMES);
@@ -144,7 +145,7 @@ public class SettingsActivity extends Activity {
             }));
             choice("Gloves", Prefs.GLOVE, new String[]{"Off", "On, stronger clicks"});
             list.addView(WearList.header(c, "Map and days"));
-            choice("Friends see where I am", Prefs.SHARE_POS, new String[]{"Off", "While recording"});
+            choice("Friends see where I am", Prefs.SHARE_POS, new String[]{"Off", "While recording, or when they look"});
             choice("Units", Prefs.UNITS, new String[]{"km/h and m", "mph and ft"});
             list.addView(WearList.button(c, "Resort maps", false, () -> startActivity(new Intent(c, SettingsActivity.class).putExtra(EXTRA_MAPS, true))));
             list.addView(WearList.button(c, "Send today to phone", false, this::sendDay));
@@ -152,7 +153,7 @@ public class SettingsActivity extends Activity {
             choice("Power", Prefs.POWER, new String[]{"Balanced", "Maximum saving"});
             list.addView(WearList.note(c, "Maximum saving is slower to find friends and tracks your runs less often"));
             list.addView(WearList.button(c, "Advanced", false, () -> startActivity(new Intent(c, SettingsActivity.class).putExtra(EXTRA_MORE, true).putExtra(EXTRA_ADVANCED, true))));
-            list.addView(WearList.note(c, "Frostline 4.3" + (BuildConfig.DEV ? " dev" : "")));
+            list.addView(WearList.note(c, "Frostline " + BuildConfig.VERSION_NAME.replace(" dev", "") + (BuildConfig.DEV ? " dev" : "")));
             return;
         }
 
@@ -176,6 +177,8 @@ public class SettingsActivity extends Activity {
                 startForegroundService(new Intent(c, RadioService.class).putExtra(RadioService.EXTRA_CHANNEL, ch));
         }, 0);
         choice("Relay for friends", Prefs.RELAY, new String[]{"Off", "On"});
+        choice("Mobile data", Prefs.DATA, new String[]{"Off", "Small messages only"});
+        list.addView(WearList.note(c, "Used only when a friend is out of range, never for voice, at most 1 MB a day. Needs a group code"));
         choice("Reply to private calls", Prefs.AUTO_REPLY, new String[]{"Off", "Next press, within 20 s"});
         list.addView(WearList.note(c, "Everyone must be on the same channel. Relaying passes voice on to friends out of range"));
 

@@ -1,0 +1,290 @@
+package com.frostline.radio;
+
+import android.annotation.SuppressLint;
+import android.bluetooth.*;
+import android.bluetooth.le.*;
+import android.content.Context;
+import android.os.*;
+import java.io.*;
+import java.nio.ByteBuffer;
+import java.util.*;
+
+/** Finds and connects to Frostline watches and phones over Bluetooth, the same way watches find each other. */
+@SuppressLint("MissingPermission")
+final class Watches {
+    interface Listener {
+        void linked(Peer p);
+        void lost(Peer p);
+        void packet(Peer p, byte[] packet);
+        void signal(Peer p, int rssi);
+        void status();
+    }
+    private static final int MAX = 5;
+
+    final class Peer implements Core.Link {
+        final BluetoothSocket socket;
+        final boolean iCalled;
+        int id;
+        String name = "";
+        int colour;
+        boolean introduced;
+        private final ArrayDeque<byte[]> out = new ArrayDeque<>();
+        private int voices;
+        private boolean closed;
+        private BluetoothGatt gatt;
+        private final LongRange far = new LongRange();
+
+        Peer(BluetoothSocket s, int id, boolean iCalled) { socket = s; this.id = id; this.iCalled = iCalled; }
+
+        @Override public void send(byte[] p, boolean voice) { if (introduced) queue(p, voice); }
+
+        private synchronized void queue(byte[] p, boolean voice) {
+            if (closed) return;
+            byte[] f = ByteBuffer.allocate(p.length + 2).put(p[0]).putShort((short) (p.length - 1)).put(p, 1, p.length - 1).array();
+            if (voice && ++voices > 25) {          // a slow link drops the oldest second of voice, never messages
+                for (Iterator<byte[]> i = out.iterator(); i.hasNext(); ) if ((i.next()[0] & ~Proto.LOCKED) == Proto.VOICE) { i.remove(); voices--; break; }
+            }
+            out.add(f);
+            notifyAll();
+        }
+
+        private void write() {
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO);
+            try {
+                OutputStream o = socket.getOutputStream();
+                while (true) {
+                    ByteArrayOutputStream many = new ByteArrayOutputStream(900);
+                    synchronized (this) {
+                        while (out.isEmpty() && !closed) wait();
+                        if (closed) return;
+                        while (!out.isEmpty() && (many.size() == 0 || many.size() + out.peek().length < 900)) {
+                            byte[] f = out.poll();
+                            if ((f[0] & ~Proto.LOCKED) == Proto.VOICE) voices--;
+                            many.write(f, 0, f.length);
+                        }
+                    }
+                    o.write(many.toByteArray());
+                    o.flush();
+                }
+            } catch (IOException | InterruptedException e) { close(); }
+        }
+
+        private void read() {
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO);
+            try {
+                DataInputStream in = new DataInputStream(new BufferedInputStream(socket.getInputStream(), 4096));
+                while (true) {
+                    int type = in.readUnsignedByte(), n = in.readUnsignedShort();
+                    if (n > 1024) break;
+                    byte[] p = new byte[n + 1];
+                    p[0] = (byte) type;
+                    in.readFully(p, 1, n);
+                    h.post(() -> arrived(this, p));
+                }
+            } catch (IOException ignored) { }
+            close();
+            h.post(() -> gone(this));
+        }
+
+        void close() {
+            synchronized (this) { closed = true; notifyAll(); }
+            try { socket.close(); } catch (IOException ignored) { }
+        }
+    }
+
+    private final Context ctx;
+    private final BluetoothAdapter adapter;
+    private final Handler h;
+    private final Listener listener;
+    private final int me;
+    private final List<Peer> peers = new ArrayList<>();
+    private final Set<Integer> calling = new HashSet<>();
+    private final Map<Integer, Long> avoid = new HashMap<>();
+    private BluetoothServerSocket door;
+    private BluetoothLeAdvertiser advertiser;
+    private byte[] intro, key;
+    private byte channel;
+    private boolean running, scanning, hard;
+    private long searchHardUntil;
+    String status = "Off";
+
+    Watches(Context c, BluetoothAdapter a, int me, Handler h, Listener l) { ctx = c; adapter = a; this.me = me; this.h = h; listener = l; }
+
+    int count() { int n = 0; for (Peer p : peers) if (p.introduced) n++; return n; }
+
+    void start(int channelNumber, byte[] key, byte[] intro) {
+        stop();
+        this.key = key; this.intro = intro;
+        channel = Proto.channelByte(channelNumber, key);
+        running = true;
+        searchHard();
+        rssi.run();
+    }
+
+    void stop() {
+        running = false;
+        h.removeCallbacks(again); h.removeCallbacks(rssi);
+        quiet();
+        for (Peer p : new ArrayList<>(peers)) { p.close(); drop(p); }
+        peers.clear(); calling.clear(); avoid.clear();
+        if (door != null) try { door.close(); } catch (IOException ignored) { }
+        door = null;
+        status = "Off";
+    }
+
+    /** Someone is missing: look hard for two minutes, then gently. */
+    void searchHard() { searchHardUntil = now() + 120_000; refresh(); }
+
+    private final Runnable again = this::refresh;
+
+    private void refresh() {
+        h.removeCallbacks(again);
+        if (!running) return;
+        if (!adapter.isEnabled()) { quiet(); door = null; say("Turn Bluetooth on"); h.postDelayed(again, 5_000); return; }
+        if (peers.size() >= MAX) { quiet(); say(null); return; }
+        try {
+            if (door == null) {
+                BluetoothServerSocket d = door = adapter.listenUsingInsecureL2capChannel();
+                new Thread(() -> answer(d), "door").start();
+            }
+            quiet();
+            hard = now() < searchHardUntil;
+            advertiser = adapter.getBluetoothLeAdvertiser();
+            byte[] card = ByteBuffer.allocate(8).put(channel).putInt(me).putShort((short) door.getPsm()).put((byte) peers.size()).array();
+            if (advertiser != null) advertiser.startAdvertising(new AdvertiseSettings.Builder()
+                    .setAdvertiseMode(hard ? AdvertiseSettings.ADVERTISE_MODE_BALANCED : AdvertiseSettings.ADVERTISE_MODE_LOW_POWER)
+                    .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_HIGH).setConnectable(true).setTimeout(0).build(),
+                    new AdvertiseData.Builder().addServiceData(new ParcelUuid(Proto.SERVICE), card).build(), advertised);
+            BluetoothLeScanner s = adapter.getBluetoothLeScanner();
+            if (s != null) {
+                s.startScan(Collections.singletonList(new ScanFilter.Builder().setServiceData(new ParcelUuid(Proto.SERVICE), new byte[]{channel}, new byte[]{-1}).build()),
+                        new ScanSettings.Builder().setScanMode(hard ? ScanSettings.SCAN_MODE_BALANCED : ScanSettings.SCAN_MODE_LOW_POWER).build(), found);
+                scanning = true;
+            }
+            say(null);
+            // Android stops scans that run too long and blocks apps that restart them often, so refresh gently.
+            h.postDelayed(again, hard ? Math.max(30_000, searchHardUntil - now()) : 20 * 60_000L);
+        } catch (IOException | RuntimeException e) {
+            say("Bluetooth is busy, retrying");
+            h.postDelayed(again, 8_000);
+        }
+    }
+
+    private void say(String s) {
+        status = s != null ? s : count() > 0 ? "Linked" : calling.isEmpty() ? "Looking for friends" : "Connecting";
+        listener.status();
+    }
+
+    private void quiet() {
+        try {
+            if (scanning && adapter.getBluetoothLeScanner() != null) adapter.getBluetoothLeScanner().stopScan(found);
+            if (advertiser != null) advertiser.stopAdvertising(advertised);
+        } catch (RuntimeException ignored) { }
+        scanning = false; advertiser = null;
+    }
+
+    private final AdvertiseCallback advertised = new AdvertiseCallback() { };
+    private final ScanCallback found = new ScanCallback() {
+        @Override public void onScanResult(int type, ScanResult r) {
+            byte[] d = r.getScanRecord() == null ? null : r.getScanRecord().getServiceData(new ParcelUuid(Proto.SERVICE));
+            if (d != null && d.length >= 8) h.post(() -> maybeCall(r.getDevice(), d));
+        }
+        @Override public void onScanFailed(int code) { h.post(() -> { scanning = false; h.removeCallbacks(again); h.postDelayed(again, 30_000); }); }
+    };
+
+    private void maybeCall(BluetoothDevice d, byte[] card) {
+        ByteBuffer b = ByteBuffer.wrap(card);
+        byte ch = b.get();
+        int id = b.getInt(), psm = b.getShort() & 0xffff, theirs = b.get() & 255;
+        if (!running || ch != channel || id == me || theirs >= MAX || peers.size() + calling.size() >= MAX) return;
+        Long until = avoid.get(id);
+        if (until != null && now() < until) return;
+        if (me > id && !peers.isEmpty()) return;           // the lower number calls, so both don't call at once
+        for (Peer p : peers) if (p.id == id) return;
+        if (!calling.add(id)) return;
+        say(null);
+        new Thread(() -> {
+            BluetoothSocket s = null;
+            boolean ok = false;
+            try {
+                s = d.createInsecureL2capChannel(psm);
+                s.connect();
+                ok = true;
+            } catch (IOException | RuntimeException e) { if (s != null) try { s.close(); } catch (IOException ignored) { } }
+            BluetoothSocket done = s;
+            boolean good = ok;
+            h.post(() -> {
+                calling.remove(id);
+                if (good) join(done, id, true);
+                else { avoid.put(id, now() + 4_000); if (running) say(null); }
+            });
+        }, "call").start();
+    }
+
+    private void answer(BluetoothServerSocket d) {
+        try {
+            while (true) { BluetoothSocket s = d.accept(); h.post(() -> join(s, 0, false)); }
+        } catch (IOException | RuntimeException e) { h.post(() -> { if (door == d) { door = null; if (running) h.postDelayed(again, 2_000); } }); }
+    }
+
+    private void join(BluetoothSocket s, int id, boolean iCalled) {
+        Peer p = new Peer(s, id, iCalled);
+        if (!running || peers.size() >= MAX) { p.close(); return; }
+        peers.add(p);
+        p.queue(intro, false);
+        new Thread(p::write, "out").start();
+        new Thread(p::read, "in").start();
+        if (iCalled) try { p.gatt = s.getRemoteDevice().connectGatt(ctx, false, new BluetoothGattCallback() {
+            @Override public void onReadRemoteRssi(BluetoothGatt g, int rssi, int status) {
+                if (status == BluetoothGatt.GATT_SUCCESS) h.post(() -> {
+                    if (!peers.contains(p)) return;
+                    listener.signal(p, rssi);
+                    if (LongRange.supported(adapter)) p.far.signal(g, rssi, true, false); // a watch without it just keeps the normal mode
+                });
+            }
+            @Override public void onPhyUpdate(BluetoothGatt g, int tx, int rx, int status) { h.post(() -> p.far.changed(tx, status)); }
+        }, BluetoothDevice.TRANSPORT_LE); } catch (RuntimeException ignored) { }
+        h.postDelayed(() -> { if (peers.contains(p) && !p.introduced) p.close(); }, 15_000);
+        refresh();
+    }
+
+    private void arrived(Peer p, byte[] packet) {
+        if (!peers.contains(p)) return;
+        if ((packet[0] & 255 & ~Proto.LOCKED) != Proto.INTRO) { if (p.introduced) listener.packet(p, packet); return; }
+        byte[] d = Proto.open(packet, key);
+        if (d == null || d.length < 9) { if (p.id != 0) avoid.put(p.id, now() + 300_000); p.close(); return; } // another group
+        int id = ByteBuffer.wrap(d).getInt();
+        if (id == me || id == 0) { p.close(); return; }
+        p.id = id;
+        p.colour = d[7] & 255;                             // the last byte of a 4-byte number
+        p.name = Proto.text(d, 9);
+        for (Peer o : new ArrayList<>(peers)) if (o != p && o.id == id) { // two links to one friend: both ends keep the same one
+            Peer extra = p.iCalled != (me < id) ? p : o;
+            extra.close(); drop(extra);
+            if (extra == p) return;
+        }
+        boolean first = !p.introduced;
+        p.introduced = true;
+        if (first) listener.linked(p);
+        say(null);
+    }
+
+    private void gone(Peer p) { if (peers.contains(p)) { drop(p); if (running) searchHard(); } }
+
+    private void drop(Peer p) {
+        peers.remove(p);
+        if (p.gatt != null) try { p.gatt.close(); } catch (RuntimeException ignored) { }
+        p.gatt = null;
+        if (!p.introduced) return;
+        for (Peer o : peers) if (o.id == p.id && o.introduced) return;
+        listener.lost(p);
+    }
+
+    private final Runnable rssi = new Runnable() {
+        @Override public void run() {
+            for (Peer p : peers) if (p.gatt != null) try { p.gatt.readRemoteRssi(); } catch (RuntimeException ignored) { }
+            h.postDelayed(this, 10_000);
+        }
+    };
+    private static long now() { return SystemClock.elapsedRealtime(); }
+}

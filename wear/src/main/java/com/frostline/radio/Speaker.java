@@ -14,15 +14,15 @@ import android.os.SystemClock;
 final class Speaker {
     static final int RATE = 8000;
     final Jitter jitter = new Jitter();
-    private volatile Loud loud;
+    private volatile Listen ear;
     private volatile long notBefore;
     private volatile boolean alarm;
     private Thread thread;
     private Runnable after;
 
     /** @param after runs once the last word has actually been heard */
-    synchronized void begin(Loud l, long notBeforeUptime, boolean alarmChannel, Runnable after) {
-        loud = l;
+    synchronized void begin(Listen l, long notBeforeUptime, boolean alarmChannel, Runnable after) {
+        ear = l;
         notBefore = notBeforeUptime;
         alarm = alarmChannel;
         this.after = after;
@@ -47,7 +47,7 @@ final class Speaker {
             t.play();
             while (true) {
                 if (SystemClock.uptimeMillis() < notBefore) java.util.Arrays.fill(f, (short) 0);        // the buzz goes first
-                else if (jitter.take(f)) { Loud l = loud; if (l != null) l.process(f, f.length); }
+                else if (jitter.take(f)) { Listen l = ear; if (l != null) l.process(f, f.length); }
                 if (t.write(f, 0, f.length) < 0) break;
                 if (jitter.done()) {
                     java.util.Arrays.fill(f, (short) 0);

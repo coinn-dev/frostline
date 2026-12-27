@@ -137,7 +137,6 @@ public class RadioFaceView extends View {
             Ui.chevron(c, p, cx + w / 2 + R * 0.09f, y2 + R * 0.01f, R * 0.10f, Ui.T2, 0);
             if (s.targeted) Ui.lock(c, p, cx - w / 2 - R * 0.08f, y2, R * 0.08f, Ui.T2);
         }
-        if (linked) people(c, rx ? s.rxId : 0);
 
         // ---- the talk key
         long talked = tx ? Math.max(0, now - s.txStartAt) : 0;
@@ -206,23 +205,86 @@ public class RadioFaceView extends View {
         float by = cy + R * 0.735f, bh = R * 0.15f, bw = R * 0.46f, gap = R * 0.025f;
         small(c, cx - gap - bw, by - bh, cx - gap, by + bh, "MAP", s != null && s.tracking, keyDown == 1);
         small(c, cx + gap, by - bh, cx + gap + bw, by + bh, "MENU", false, keyDown == 2);
+        if (linked) people(c, rx ? s.rxId : 0);               // last: a friend straight ahead passes over the clock
+    }
+
+    // ---- the ring: everyone in the group, round the edge of the watch
+
+    private final java.util.Map<Integer, FriendDot> dots = new java.util.HashMap<>();
+    private final java.util.Map<Integer, Long> placed = new java.util.HashMap<>();
+    private Location mine;
+    private float heading = Float.NaN, meetAt = Float.NaN;
+    private long pulsed;
+
+    /** The wrist turned, or time passed. Redraws only if a dot really moved. heading NaN: no compass, dots stay in their places. */
+    void turn(float trueHeading) {
+        RadioService svc = RadioService.get();
+        if (svc == null || s == null) return;
+        long now = SystemClock.elapsedRealtime();
+        boolean had = !Float.isNaN(heading), moved = had == Float.isNaN(trueHeading), slow = false;
+        heading = trueHeading;
+        if (Float.isNaN(heading)) { if (moved) invalidate(); return; }
+        Location me = svc.myFix();
+        boolean step = me != null && me != mine;
+        mine = me;
+        for (RadioService.Person q : s.people) {
+            RadioService.Friend f = svc.friendById(q.id);
+            if (f == null || Double.isNaN(f.lat) || me == null) continue;
+            FriendDot d = dots.computeIfAbsent(q.id, k -> new FriendDot());
+            Long at = placed.get(q.id);
+            if (at == null) d.myFix(me.getLatitude(), me.getLongitude(), me.hasAccuracy() ? me.getAccuracy() : 15, now);
+            else if (step) d.myFix(me.getLatitude(), me.getLongitude(), me.hasAccuracy() ? me.getAccuracy() : 15, now);
+            if (at == null || at != f.posTime) {
+                placed.put(q.id, f.posTime);
+                if (System.currentTimeMillis() - f.posTime < 60_000) d.friendFix(f.lat, f.lon, now);
+            }
+            boolean r = d.frame(heading, now);
+            if (d.beside) slow = true; else moved |= r;
+        }
+        float m = Float.NaN;
+        if (me != null && svc.group.meet.active(now) != null) m = svc.group.meet.bearing(me.getLatitude(), me.getLongitude()) - heading;
+        if (Float.isNaN(m) != Float.isNaN(meetAt) || Math.abs(FindActivity.wrap(m - meetAt)) > 0.7f) { meetAt = m; moved = true; }
+        if (slow && now - pulsed > 110) { pulsed = now; moved = true; }        // a slow breath, not a full-speed animation
+        if (moved) invalidate();
     }
 
     /**
-     * Everyone in the group, round the edge of the watch. A filled dot is right here; a ring is reached through a friend.
-     * Whoever is talking grows. Ten fit; after that the last one counts the rest.
+     * Each dot sits in that friend's direction and grows as they come closer; right beside you it breathes and holds still, because
+     * GPS can't tell which side they are on. Without a position a friend waits at the side. Full: right here. Ring: through a friend.
+     * Ten fit; after that the last one counts the rest.
      */
     private void people(Canvas c, int talking) {
         RadioService.Person[] ps = s.people;
         int n = Math.min(ps.length, 10), more = ps.length - n;
         int right = (n + 1) / 2, left = n / 2;
+        float[] at = new float[n], size = new float[n];
+        Integer[] order = new Integer[n];
         for (int i = 0; i < n; i++) {
             boolean r = i % 2 == 0;
             int side = r ? right : left, k = i / 2;
-            double a = Math.toRadians((r ? 90 : 270) + ((k - (side - 1) / 2f) * 16.5f + 1) * (r ? 1 : -1));
-            float x = cx + (float) Math.sin(a) * R * 0.87f, y = cy - (float) Math.cos(a) * R * 0.87f;
+            FriendDot d = dots.get(ps[i].id);
+            boolean known = d != null && d.visible && !Float.isNaN(heading) && !(more > 0 && i == n - 1);
+            at[i] = known ? (d.angle + 360) % 360 : ((r ? 90 : 270) + ((k - (side - 1) / 2f) * 16.5f + 1) * (r ? 1 : -1) + 360) % 360;
+            size[i] = !known ? 0.080f : 0.072f + 0.050f * (d.scale - 1);
+            if (known && d.beside) size[i] *= 1 + 0.07f * (float) Math.sin(SystemClock.elapsedRealtime() / 260.0);
+            if (ps[i].id == talking && talking != 0) size[i] = Math.max(size[i], 0.112f);
+            order[i] = i;
+        }
+        java.util.Arrays.sort(order, (x, y) -> Float.compare(at[x], at[y]));
+        for (int pass = 0; pass < 6 && n > 1; pass++) for (int j = 0; j < n; j++) {      // friends in one direction stand side by side
+            int x = order[j], y = order[(j + 1) % n];
+            float gap = ((at[y] - at[x]) % 360 + 360) % 360, want = (float) Math.toDegrees((size[x] + size[y] + 0.012f) / 0.9f);
+            if (gap < want && !(n == 2 && j == 1)) { at[x] -= (want - gap) / 2; at[y] += (want - gap) / 2; }
+        }
+        if (!Float.isNaN(meetAt)) {
+            double a = Math.toRadians(meetAt);
+            Ui.diamond(c, p, cx + (float) Math.sin(a) * R * 0.90f, cy - (float) Math.cos(a) * R * 0.90f, R * 0.085f, Ui.ACCENT, Ui.T1);
+        }
+        for (int i = 0; i < n; i++) {
+            double a = Math.toRadians(at[i]);
+            float rr = R * (0.985f - size[i]), x = cx + (float) Math.sin(a) * rr, y = cy - (float) Math.cos(a) * rr;
             boolean last = more > 0 && i == n - 1;
-            Ui.person(c, p, x, y, R * (ps[i].id == talking && talking != 0 ? 0.112f : 0.086f), last ? Ui.S3 : Ui.tint(Prefs.COLORS[Math.floorMod(ps[i].color, Prefs.COLORS.length)]),
+            Ui.person(c, p, x, y, R * size[i], last ? Ui.S3 : Ui.tint(Prefs.COLORS[Math.floorMod(ps[i].color, Prefs.COLORS.length)]),
                     last ? "+" + (more + 1) : ps[i].initial, last || ps[i].near);
         }
     }

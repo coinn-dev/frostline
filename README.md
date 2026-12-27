@@ -7,7 +7,8 @@ and day tracking that exports to Slopes through the phone app.
 | Folder | What |
 |---|---|
 | `wear/` | Watch app: radio engine (`RadioService`), radio screen, settings, talk-to picker, map, tracking |
-| `mobile/` | Phone companion: rider profile, day cards (route + stats) and "Open in Slopes", watch-app install helper |
+| `shared/` | Radio code both apps use: notes, who is in range, meeting point, dots, voice levelling, last-resort internet |
+| `mobile/` | Phone app: a full radio of its own (`PhoneRadio`, `Watches`, `RadioTab`), plus the companion parts: rider profile, day cards (route + stats) and "Open in Slopes", watch-app install helper |
 | `install-frostline.bat` / `.sh` | One-command watch installers for Windows / Mac and Linux |
 
 ## Build

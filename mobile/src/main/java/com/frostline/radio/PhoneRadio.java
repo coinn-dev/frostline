@@ -1,0 +1,509 @@
+package com.frostline.radio;
+
+import android.annotation.SuppressLint;
+import android.app.*;
+import android.bluetooth.*;
+import android.content.*;
+import android.content.pm.*;
+import android.location.*;
+import android.media.AudioManager;
+import android.os.*;
+import android.util.Base64;
+import java.nio.ByteBuffer;
+import java.text.SimpleDateFormat;
+import java.util.*;
+
+/** The radio. Runs with the screen off or the app closed, until it is turned off. */
+@SuppressLint("MissingPermission")
+public final class PhoneRadio extends Service {
+    static volatile PhoneRadio on;
+
+    static final class Friend {
+        final int id; String name = "Friend"; int battery = -1;
+        double lat = Double.NaN, lon; long placed, heard; boolean speaks, internet; int colour;
+        Friend(int i) { id = i; }
+    }
+
+    private final HandlerThread thread = new HandlerThread("radio");
+    private Handler h;
+    private Core core;
+    private Watches watches;
+    private WifiAir wifi;
+    private Mail mail;
+    private int me;
+    private byte[] key;
+    private final Map<Integer, Friend> friends = new LinkedHashMap<>();
+    private final ArrayDeque<String> log = new ArrayDeque<>();
+    private FriendWatch watch = new FriendWatch();
+    private final Mailbag outbox = new Mailbag();
+    private final MeetPoint meet = new MeetPoint();
+    private Location here, sent;
+    private long sentAt, lastSent, wifiUntil, startedAt;
+    private boolean wifiOn;
+    private Voice.Mic mic;
+    private Voice.Speaker speaker;
+    private int talker, talkTo;
+    private long voiceAt;
+    private PowerManager.WakeLock awake;
+    volatile float heading = Float.NaN;
+    volatile Runnable changed;
+    volatile boolean visible;
+
+    // ---- settings
+    static SharedPreferences prefs(Context c) { return c.getSharedPreferences("radio", MODE_PRIVATE); }
+    static int channel(Context c) { return prefs(c).getInt("channel", Store.channel(c)); }     // starts on the watch's channel
+    static boolean flag(Context c, String k) { return prefs(c).getBoolean(k, true); }
+
+    @Override public IBinder onBind(Intent i) { return null; }
+
+    @Override public int onStartCommand(Intent in, int flags, int startId) {
+        if (in != null && "off".equals(in.getAction())) { prefs(this).edit().putBoolean("on", false).apply(); stopSelf(); return START_NOT_STICKY; }
+        if (in == null && !prefs(this).getBoolean("on", false)) { stopSelf(); return START_NOT_STICKY; }
+        NotificationManager nm = getSystemService(NotificationManager.class);
+        nm.createNotificationChannel(new NotificationChannel("radio", "Radio", NotificationManager.IMPORTANCE_LOW));
+        nm.createNotificationChannel(new NotificationChannel("friends", "Messages and alerts", NotificationManager.IMPORTANCE_HIGH));
+        nm.createNotificationChannel(new NotificationChannel("help", "Help calls", NotificationManager.IMPORTANCE_HIGH));
+        if (!foreground()) { stopSelf(); return START_NOT_STICKY; }
+        prefs(this).edit().putBoolean("on", true).apply();
+        if (on == null) begin(); else if (in != null && "again".equals(in.getAction())) h.post(this::restart);
+        return START_STICKY;
+    }
+
+    private boolean foreground() {
+        Notification n = note("Looking for friends");
+        int near = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE;
+        try { startForeground(1, n, near | ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION); return true; }
+        catch (RuntimeException e) {
+            try { startForeground(1, n, near); return true; } catch (RuntimeException e2) { return false; }
+        }
+    }
+
+    private PendingIntent open() { return PendingIntent.getActivity(this, 0, new Intent(this, PhoneActivity.class), PendingIntent.FLAG_IMMUTABLE); }
+
+    private Notification note(String s) {
+        PendingIntent off = PendingIntent.getService(this, 1, new Intent(this, PhoneRadio.class).setAction("off"), PendingIntent.FLAG_IMMUTABLE);
+        return new Notification.Builder(this, "radio").setSmallIcon(R.drawable.ic_stat_radio).setContentTitle("Frostline radio is on").setContentText(s)
+                .setContentIntent(open()).setOngoing(true).setOnlyAlertOnce(true).addAction(new Notification.Action.Builder(null, "Turn off", off).build()).build();
+    }
+
+    private void alert(String chan, int id, String title, String text) {
+        getSystemService(NotificationManager.class).notify(id, new Notification.Builder(this, chan).setSmallIcon(R.drawable.ic_stat_radio)
+                .setContentTitle(title).setContentText(text).setStyle(new Notification.BigTextStyle().bigText(text)).setContentIntent(open()).setAutoCancel(true).build());
+    }
+
+    private void begin() {
+        on = this;
+        SharedPreferences p = prefs(this);
+        me = p.getInt("id", 0);
+        if (me == 0) { me = new java.security.SecureRandom().nextInt(2_147_483_646) + 1; p.edit().putInt("id", me).apply(); }
+        thread.start();
+        h = new Handler(thread.getLooper());
+        awake = getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Frostline:call");
+        awake.setReferenceCounted(false);
+        startedAt = now();
+        h.post(() -> {
+            BluetoothManager bm = getSystemService(BluetoothManager.class);
+            BluetoothAdapter a = bm == null ? null : bm.getAdapter();
+            if (a != null) watches = new Watches(this, a, me, h, links);
+            wifi = new WifiAir(this, h, f -> core.received(wifiLink, f));
+            mail = new Mail(this, h, p, this::seen, f -> core.received(netLink, f));
+            restart();
+            tick.run();
+        });
+    }
+
+    /** Applies the name, channel, group code and switches. */
+    private void restart() {
+        SharedPreferences p = prefs(this);
+        String k = p.getString("key", "");
+        key = k.isEmpty() ? null : Base64.decode(k, Base64.NO_WRAP);
+        core = new Core(me, key, this::packet);
+        synchronized (friends) { friends.clear(); }
+        watch = new FriendWatch();
+        mail.group(key, me);
+        if (wifiOn) core.add(wifiLink);
+        if (watches != null) watches.start(channel(this), key, Proto.intro(me, Store.color(this), Store.sport(this), name(), key));
+        locate();
+        sayHello(Note.ANSWER_ME);
+        show();
+    }
+
+    private String name() { String n = Store.name(this).trim(); return n.isEmpty() ? "Phone " + me % 1000 : n; }
+
+    private void locate() {
+        LocationManager lm = getSystemService(LocationManager.class);
+        lm.removeUpdates(gps);
+        if (!flag(this, "share") && !visible) return;
+        try { lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, visible ? 3_000 : 10_000, 0, gps, thread.getLooper()); } catch (RuntimeException ignored) { }
+    }
+
+    void setVisible(boolean v) { visible = v; if (h != null) h.post(this::locate); }
+
+    @Override public void onDestroy() {
+        on = null;
+        if (h != null) h.post(() -> {
+            h.removeCallbacksAndMessages(null);
+            if (core != null && watches != null) core.send(Proto.NOTE, 0, Note.hello(newId(), Note.RADIO_LEAVING).toBytes());
+            if (mic != null) mic.finish();
+            if (speaker != null) speaker.end();
+            wifi.stop();
+            getSystemService(LocationManager.class).removeUpdates(gps);
+            h.postDelayed(() -> { if (watches != null) watches.stop(); thread.quitSafely(); }, 400); // lets the goodbye out
+        });
+        if (awake != null && awake.isHeld()) awake.release();
+        super.onDestroy();
+    }
+
+    // ---- links
+    private final Core.Link wifiLink = (p, voice) -> { if ((p[0] & ~Proto.LOCKED) > Proto.TALK_END) wifi.send(p); };
+    private final Core.Link netLink = (p, voice) -> { };   // only notes go there, chosen in mail()
+
+    private final Watches.Listener links = new Watches.Listener() {
+        @Override public void linked(Watches.Peer p) {
+            core.add(p);
+            Friend f = friend(p.id, p.name);
+            f.heard = now(); f.internet = false; f.colour = p.colour;
+            watch.linked(f.id, f.name, now());
+            buzz(60);
+            sayHello(Note.ANSWER_ME);
+            if (here != null && flag(PhoneRadio.this, "share")) sendPosition(here);
+            events();
+        }
+        @Override public void lost(Watches.Peer p) {
+            core.remove(p);
+            watch.linkLost(p.id, now());
+            sayHello(Note.ANSWER_ME);                      // still there, through somebody else?
+            h.postDelayed(PhoneRadio.this::events, 20_500);
+            show();
+        }
+        @Override public void packet(Watches.Peer p, byte[] b) { core.received(p, b); }
+        @Override public void signal(Watches.Peer p, int rssi) { watch.signal(p.id, rssi); }
+        @Override public void status() { show(); }
+    };
+
+    private Friend friend(int id, String name) {
+        synchronized (friends) {
+            Friend f = friends.get(id);
+            if (f == null) { f = new Friend(id); if (friends.size() < 60) friends.put(id, f); }
+            if (name != null && !name.isEmpty()) f.name = name;
+            return f;
+        }
+    }
+    private void heard(Friend f, boolean direct) { f.heard = now(); f.internet = false; watch.heard(f.id, f.name, direct, now()); }
+
+    // ---- what arrives
+    private void packet(Core.Link from, int type, int id, int to, int hops, byte[] d, byte[] raw) {
+        boolean viaNet = from == netLink;
+        if (viaNet && type != Proto.NOTE) return;
+        Friend f = friend(id, null);
+        if (!viaNet) heard(f, hops == 0);
+        switch (type) {
+            case Proto.TALK:
+                if (d.length > 2) { f.colour = d[0] & 255; f.name = named(d, 2, f.name); }
+                listen(f, to == me);
+                break;
+            case Proto.VOICE:
+                if (talker == 0) listen(f, to == me);
+                if (talker == id && speaker != null) { voiceAt = now(); speaker.add(d); }
+                break;
+            case Proto.TALK_END: if (talker == id) hush(); break;
+            case Proto.POSITION:
+                if (d.length < 13) break;
+                ByteBuffer b = ByteBuffer.wrap(d);
+                double la = b.getFloat(), lo = b.getFloat(), alt = b.getShort();
+                f.colour = d[11] & 255;
+                f.name = named(d, 13, f.name);
+                place(f, la, lo, now());
+                watch.position(id, la, lo, alt, now());
+                arrive(f, la, lo);
+                break;
+            case Proto.ASK_POSITION: if (to == me && here != null && flag(this, "share")) sendPosition(here); break;
+            case Proto.HELP: help(f, d, to); break;
+            case 8:
+                if (d.length > 0) { f.battery = Math.min(100, d[0] & 255); note(f.name + "'s battery is at " + f.battery + "%", false); }
+                break;
+            case Proto.NOTE: noted(f, Note.fromBytes(d, 0, d.length), viaNet, raw); break;
+            case Proto.STOP_TALKING: if (mic != null) mic.finish(); break;
+            default:
+        }
+        show();
+    }
+
+    private static String named(byte[] d, int off, String old) { String s = Proto.text(d, off); return s.isEmpty() ? old : s; }
+    private static void place(Friend f, double la, double lo, long at) {
+        if (Double.isNaN(la) || Double.isNaN(lo) || Math.abs(la) > 90 || Math.abs(lo) > 180) return;
+        f.lat = la; f.lon = lo; f.placed = at;
+    }
+
+    private void help(Friend f, byte[] d, int to) {
+        if (d.length < 10) return;
+        ByteBuffer b = ByteBuffer.wrap(d);
+        int kind = b.get();
+        double la = b.getFloat(), lo = b.getFloat();
+        if (kind == 2) return;
+        f.name = named(d, 10, f.name);
+        place(f, la, lo, now());
+        if (kind == 0) { getSystemService(NotificationManager.class).cancel(9_000); note(f.name + " cancelled the help call", true); return; }
+        boolean known = helpFrom == f.id && now() - helpAt < 120_000;
+        helpFrom = f.id; helpAt = now();
+        if (known) return;
+        note(f.name + " needs help" + away(f), false);
+        alert("help", 9_000, f.name + " needs help", "Call them" + (Double.isNaN(la) ? "" : String.format(Locale.US, ". Position %.5f, %.5f", la, lo)));
+        buzz(1_200);
+        // Tells their watch that somebody has received it.
+        byte[] n = Proto.cut(name(), 48);
+        core.send(Proto.HELP, f.id, ByteBuffer.allocate(10 + n.length).put((byte) 2).putFloat(Float.NaN).putFloat(Float.NaN).put((byte) 0).put(n).array());
+    }
+    private int helpFrom; private long helpAt;
+
+    private void noted(Friend f, Note n, boolean viaNet, byte[] raw) {
+        if (n == null) return;
+        f.speaks = true;
+        if (viaNet) f.internet = true; else watch.speaks(f.id);
+        long age = n.kind == Note.QUICK || n.kind == Note.MEET || n.kind == Note.SEEN ? Math.max(0, Note.clock() - n.about) : 0;
+        switch (n.kind) {
+            case Note.HELLO:
+                if ((n.value & Note.RADIO_LEAVING) != 0) { watch.left(f.id); synchronized (friends) { friends.remove(f.id); } }
+                else if ((n.value & Note.ANSWER_ME) != 0) h.postDelayed(() -> sayHello(0), new Random().nextInt(1_500));
+                return;
+            case Note.ACK: outbox.acked(n.about, f.id); break;
+            case Note.ARRIVED: meet.arrived(f.id, n.about); note(f.name + " is at the meeting point", true); finish(); break;
+            case Note.SEEN:
+                long at = now() - age * 1000;
+                if (at > f.placed) { place(f, n.lat, n.lon, at); if (!n.name.isEmpty()) f.name = n.name; }
+                break;
+            default:
+                if (outbox.isNew(n) && age < (n.kind == Note.QUICK ? 1_800 : 10_800)) {
+                    String late = age > 90 ? " (" + age / 60 + " min ago)" : "";
+                    if (n.kind == Note.QUICK) tell(f.name, Note.QUICK_TEXT[n.value] + late, f.id);
+                    else if (n.kind == Note.MEET) { if (meet.set(n.aged((int) age), now())) tell(f.name, "Meet here: " + (n.name.isEmpty() ? "my spot" : n.name) + meetText() + late, f.id); }
+                    else if (n.kind == Note.MEET_CLEAR) { meet.clear(n.about); note(f.name + " cancelled the meeting point", true); }
+                }
+                byte[] ack = core.send(Proto.NOTE, f.id, Note.about(Note.ACK, newId(), n.id).toBytes());
+                if (viaNet) mail(ack);
+        }
+        if (!viaNet && n.kind != Note.HELLO && n.kind != Note.SEEN) mail(raw); // one person's signal serves everybody nearby
+    }
+
+    private void tell(String who, String what, int id) {
+        note(who + ": " + what, false);
+        if (visible) buzz(150); else alert("friends", id, who, what);
+    }
+
+    // ---- talking
+    private void listen(Friend f, boolean onlyMe) {
+        if (mic != null || talker == f.id) return;
+        if (talker != 0) return;
+        talker = f.id; toMe = onlyMe; voiceAt = now();
+        awake.acquire(150_000);
+        speaker = new Voice.Speaker(getSystemService(AudioManager.class));
+        speaker.start();
+        h.postDelayed(silence, 500);
+    }
+    private boolean toMe;
+    private final Runnable silence = new Runnable() {
+        @Override public void run() { if (talker == 0) return; if (now() - voiceAt > 2_000) { hush(); show(); } else h.postDelayed(this, 500); }
+    };
+    private void hush() {
+        talker = 0;
+        h.removeCallbacks(silence);
+        if (speaker != null) speaker.end();
+        speaker = null;
+        awake.acquire(1_500);
+    }
+
+    void talk(boolean start) {
+        h.post(() -> {
+            if (!start) { if (mic != null) mic.finish(); return; }
+            if (mic != null) return;
+            if (talker != 0) { note("Wait for " + friend(talker, null).name + " to finish", true); show(); return; }
+            if (watches == null || watches.count() == 0) { note("Nobody in range to hear you", true); show(); return; }
+            byte[] n = Proto.cut(name(), 48);
+            int to = talkTo;
+            core.send(Proto.TALK, to, ByteBuffer.allocate(2 + n.length).put((byte) Store.color(this)).put((byte) Store.sport(this)).put(n).array());
+            awake.acquire(150_000);
+            buzz(30);
+            mic = new Voice.Mic(new Voice.Sender() {
+                @Override public void voice(byte[] p) { h.post(() -> core.send(Proto.VOICE, to, p)); }
+                @Override public void stopped(String why) {
+                    h.post(() -> { core.send(Proto.TALK_END, to, new byte[0]); mic = null; awake.release(); if (why != null) note(why, true); show(); });
+                }
+            });
+            mic.start();
+            lastSent = now();
+            show();
+        });
+    }
+    void talkTo(int id) { h.post(() -> { talkTo = id; show(); }); }
+
+    // ---- messages and places
+    void quick(int which) { h.post(() -> { share(Note.quick(newId(), which)); note("You: " + Note.QUICK_TEXT[which], true); show(); }); }
+
+    void regroup() {
+        h.post(() -> {
+            if (here == null || now() - here.getElapsedRealtimeNanos() / 1_000_000 > 60_000) note("No GPS yet, so there's no spot to share", true);
+            else {
+                Note n = Note.meet(newId(), here.getLatitude(), here.getLongitude(), "");
+                meet.set(n, now());
+                share(n);
+                note("You: Meet here", true);
+            }
+            show();
+        });
+    }
+    void endRegroup() {
+        h.post(() -> { Note m = meet.active(now()); if (m != null) { meet.clear(m.id); share(Note.about(Note.MEET_CLEAR, newId(), m.id)); note("Meeting point cleared", true); } show(); });
+    }
+
+    private void share(Note n) {
+        List<Integer> able = new ArrayList<>();              // 4.3 watches can't answer, so don't wait for them
+        synchronized (friends) { for (Friend f : friends.values()) if (f.speaks) able.add(f.id); }
+        outbox.add(n, able, now());
+        post(n, 0);
+        scheduleRetry();
+    }
+    private void post(Note n, int to) { mail(core.send(Proto.NOTE, to, n.toBytes())); lastSent = now(); }
+    private void scheduleRetry() {
+        long t = outbox.nextCheck();
+        if (t >= 0) h.postDelayed(() -> { for (Note n : outbox.retry(now())) post(n, 0); scheduleRetry(); }, Math.max(100, t - now()));
+    }
+
+    private void arrive(Friend f, double la, double lo) { if (meet.position(f.id, la, lo, 10, now())) { note(f.name + " is at the meeting point", true); finish(); } }
+    private void finish() {
+        Set<Integer> all = new HashSet<>(Collections.singleton(me));
+        synchronized (friends) { for (Friend f : friends.values()) if (now() - f.heard < 10 * 60_000L) all.add(f.id); }
+        if (meet.finished(all)) tell("Regroup", "Everyone's here", 8_000);
+    }
+
+    /** Asks a friend's watch where it is. It shares quickly for the next half minute. */
+    void find(int id) { h.post(() -> core.send(Proto.ASK_POSITION, id, new byte[0])); }
+
+    private final LocationListener gps = new LocationListener() {
+        @Override public void onLocationChanged(Location l) {
+            here = l;
+            watch.myPosition(l.getLatitude(), l.getLongitude(), l.getAltitude(), now());
+            Note m = meet.active(now());
+            if (m != null && meet.position(me, l.getLatitude(), l.getLongitude(), l.getAccuracy(), now())) { share(Note.about(Note.ARRIVED, newId(), m.id)); finish(); }
+            long since = now() - sentAt;
+            if (flag(PhoneRadio.this, "share") && (sent == null || since >= 60_000 || since >= 14_000 && sent.distanceTo(l) >= 20)) sendPosition(l);
+            show();
+        }
+        @Override public void onStatusChanged(String p, int s, Bundle b) { }
+        @Override public void onProviderEnabled(String p) { }
+        @Override public void onProviderDisabled(String p) { }
+    };
+
+    private void sendPosition(Location l) {
+        if (now() - l.getElapsedRealtimeNanos() / 1_000_000 > 60_000) return;
+        byte[] n = Proto.cut(name(), 48);
+        core.send(Proto.POSITION, 0, ByteBuffer.allocate(13 + n.length).putFloat((float) l.getLatitude()).putFloat((float) l.getLongitude())
+                .putShort((short) l.getAltitude()).put((byte) Math.min(255, Math.round(l.getSpeed() * 3.6f))).put((byte) Store.color(this)).put((byte) Store.sport(this)).put(n).array());
+        sent = l; sentAt = lastSent = now();
+    }
+
+    private void sayHello(int flags) {
+        core.send(Proto.NOTE, 0, Note.hello(newId(), flags).toBytes());
+        lastSent = now();
+    }
+
+    // ---- keeping watch
+    private final Runnable tick = new Runnable() {
+        @Override public void run() {
+            if (now() - lastSent >= FriendWatch.HELLO_EVERY_MS) sayHello(0);
+            events();
+            boolean apart = apart();
+            // The phone-to-phone Wi-Fi link reaches further, but costs battery: only while someone is missing.
+            if (apart) wifiUntil = now() + 120_000;
+            boolean want = now() < wifiUntil && WifiAir.supported(PhoneRadio.this);
+            if (want != wifiOn) { wifiOn = want; if (want) { core.add(wifiLink); wifi.start(); } else { core.remove(wifiLink); wifi.stop(); } }
+            mail.tick(apart, flag(PhoneRadio.this, "data"));
+            show();
+            h.postDelayed(this, 15_000);
+        }
+    };
+    private boolean apart() { return watch.anyoneOut() || (watches == null || watches.count() == 0) && now() - startedAt > 60_000; }
+
+    private void events() {
+        for (FriendWatch.Event e : watch.check(null, heading, now())) {
+            if (e.what == FriendWatch.What.BACK) for (Note n : outbox.friendBack(e.rider, now())) post(n, e.rider);
+            boolean bad = e.what == FriendWatch.What.OUT_OF_RANGE || e.what == FriendWatch.What.YOU_ARE_OUT_OF_RANGE;
+            if (bad) { if (watches != null) watches.searchHard(); mail.tick(apart(), flag(this, "data")); }
+            if (bad || e.what == FriendWatch.What.LEFT_BEHIND) tell("Frostline", e.text, 7_000); else note(e.text, true);
+        }
+        show();
+    }
+
+    // ---- internet, last
+    private void mail(byte[] packet) { mail.offer(packet); }
+
+    private byte[] seen() {
+        if (here == null || !flag(this, "share") || now() - here.getElapsedRealtimeNanos() / 1_000_000 > 120_000) return null;
+        return core.send(Proto.NOTE, 0, Note.seen(newId(), here.getLatitude(), here.getLongitude(), name()).toBytes());
+    }
+
+    // ---- for the screen
+    private void note(String s, boolean quiet) {
+        synchronized (log) { log.addFirst(new SimpleDateFormat("HH:mm", Locale.US).format(new Date()) + "  " + s); if (log.size() > 30) log.removeLast(); }
+        if (!quiet) buzz(200);
+    }
+    private void buzz(long ms) { Vibrator v = getSystemService(Vibrator.class); if (v != null && v.hasVibrator()) v.vibrate(VibrationEffect.createOneShot(ms, -1)); }
+    private void show() {
+        Runnable r = changed;
+        if (r != null) r.run();
+        String s = status();
+        if (!s.equals(shown)) { shown = s; getSystemService(NotificationManager.class).notify(1, note(s)); }
+    }
+    private String shown = "";
+
+    /** 0 idle, 1 talking, 2 hearing someone. */
+    int mode() { return mic != null ? 1 : talker != 0 ? 2 : 0; }
+    String status() {
+        if (mic != null) return talkTo == 0 ? "Talking to everyone" : "Talking to " + friend(talkTo, null).name;
+        if (talker != 0) return friend(talker, null).name + (toMe ? " is talking only to you" : " is talking");
+        if (watches == null) return "This phone has no Bluetooth";
+        int n = 0;
+        synchronized (friends) { for (Friend f : friends.values()) if (f.heard > 0 && !watch.isOut(f.id)) n++; }
+        return n > 0 && watches.count() > 0 ? n + (n == 1 ? " friend in range" : " friends in range") : watches.status;
+    }
+    int talkingTo() { return talkTo; }
+    int talkerColour() { return talker == 0 ? 0 : friend(talker, null).colour; }
+    List<String> log() { synchronized (log) { return new ArrayList<>(log); } }
+    long dataUsed() { return mail == null ? 0 : mail.usedToday(); }
+    boolean meeting() { return meet.active(now()) != null; }
+    String meetText() {
+        Location l = here;
+        if (meet.active(now()) == null) return "";
+        if (l == null) return "";
+        float m = meet.metres(l.getLatitude(), l.getLongitude());
+        return ", " + (m < 15 ? far(m) : far(m) + side(meet.bearing(l.getLatitude(), l.getLongitude())));
+    }
+    List<Friend> friends() { synchronized (friends) { return new ArrayList<>(friends.values()); } }
+
+    String describe(Friend f) {
+        boolean out = watch.isOut(f.id) || f.heard == 0;
+        FriendWatch.Range r = watch.range(f.id);
+        String s = f.heard == 0 ? "Reached over the internet" : out ? "Out of range" + (f.internet ? ", reached over the internet" : "") : r == FriendWatch.Range.THROUGH_A_FRIEND ? "In range through a friend" : r == FriendWatch.Range.WEAK ? "Signal is weak" : "In range";
+        String a = away(f);
+        if (!a.isEmpty()) {
+            long age = (now() - f.placed) / 1000;
+            s += "\n" + a.substring(2, 3).toUpperCase(Locale.US) + a.substring(3) + (age < 30 ? "" : age < 90 ? ", " + age + " s ago" : ", " + age / 60 + " min ago");
+        }
+        return s + (f.battery >= 0 ? "\nBattery " + f.battery + "%" : "");
+    }
+    boolean isOut(Friend f) { return f.heard == 0 || watch.isOut(f.id); }
+
+    private String away(Friend f) {
+        Location l = here;
+        if (l == null || Double.isNaN(f.lat)) return "";
+        float m = (float) Geo.metres(l.getLatitude(), l.getLongitude(), f.lat, f.lon);
+        return ", " + (m < 15 ? far(m) : far(m) + side(Geo.bearing(l.getLatitude(), l.getLongitude(), f.lat, f.lon)));
+    }
+    private static String far(float m) { return m < 15 ? "right beside you" : m < 1000 ? Math.round(m / 5) * 5 + " m" : String.format(Locale.US, "%.1f km", m / 1000); }
+    private String side(float bearing) {
+        if (Float.isNaN(heading)) return " away";
+        float t = ((bearing - heading) % 360 + 360) % 360;
+        return t < 45 || t >= 315 ? " ahead" : t < 135 ? " to your right" : t < 225 ? " behind you" : " to your left";
+    }
+    private static int newId() { return new Random().nextInt(); }
+    private static long now() { return SystemClock.elapsedRealtime(); }
+}

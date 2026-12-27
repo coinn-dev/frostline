@@ -90,7 +90,7 @@ public class RadioService extends Service implements Tracker.Sink {
     // link-local
     private static final int T_HELLO = 16;
     // mesh (relayed): payload = [origin:4][seq:2][ttl:1][target:4] + body   (target 0 = everyone)
-    static final int T_START = 1, T_AUDIO = 2, T_END = 3, T_POS = 4, T_FIND = 5, T_BRIDGE = 6, T_HELP = 7, T_BATT = 8, T_REPORT = 9, T_TEST = 10;
+    static final int T_START = 1, T_AUDIO = 2, T_END = 3, T_POS = 4, T_FIND = 5, T_BRIDGE = 6, T_HELP = 7, T_BATT = 8, T_REPORT = 9, T_NOTE = 9, T_TEST = 10;      // 9 carries both: a Note starts with a 1, a report is text
     private static final int MESH_HDR = 11, TTL = 8;
     private static final long REPLY_WINDOW_MS = 20_000;
 
@@ -147,6 +147,7 @@ public class RadioService extends Service implements Tracker.Sink {
         volatile String name = "Friend";
         final Outbox box;
         volatile android.bluetooth.BluetoothGatt pace;     // only used to ask for a quicker link while somebody talks
+        final LongRange far = new LongRange();              // the slower, further-reaching Bluetooth mode while the link is weak
         volatile boolean quiet;     // closed on purpose: no "signal lost" buzz
 
         Peer(BluetoothSocket s, OutputStream o, boolean mine) {
@@ -217,6 +218,7 @@ public class RadioService extends Service implements Tracker.Sink {
     Tracker tracker;
     private volatile Seal seal;               // null = open channel, no group code
     Bridge bridge;                            // to Zello; idle unless switched on
+    Group group;                              // who is in range, messages, the meeting point
     private long lastPosSent;
 
     // ================================================================ lifecycle
@@ -234,6 +236,7 @@ public class RadioService extends Service implements Tracker.Sink {
         helpLock.setReferenceCounted(false);
         tracker = new Tracker(this, this);
         bridge = new Bridge(this);
+        group = new Group(this, main);
         seal = Prefs.seal(this);
         registerReceiver(battery, new android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED));
         getSystemService(NotificationManager.class).createNotificationChannel(
@@ -248,23 +251,27 @@ public class RadioService extends Service implements Tracker.Sink {
             stopSelf();
             return START_NOT_STICKY;
         }
+        if (intent == null && Prefs.get(this, Prefs.RADIO_ON) != 1) { stopForeground(STOP_FOREGROUND_REMOVE); stopSelf(); return START_NOT_STICKY; }
+        Prefs.put(this, Prefs.RADIO_ON, 1);
         if (ACTION_TRACK.equals(action)) {
             setTracking(intent.getBooleanExtra(EXTRA_ON, !tracker.on));
-            if (!running) { running = true; channel = Prefs.get(this, Prefs.CH); refreshDiscovery(); bridge.apply(true); }
+            if (!running) { running = true; channel = Prefs.get(this, Prefs.CH); refreshDiscovery(); bridge.apply(true); group.start(); }
             publish();
-            return START_NOT_STICKY;
+            return START_STICKY;
         }
-        int ch = intent == null ? channel : intent.getIntExtra(EXTRA_CHANNEL, running ? channel : Prefs.get(this, Prefs.CH));
+        int ch = intent == null ? Prefs.get(this, Prefs.CH) : intent.getIntExtra(EXTRA_CHANNEL, running ? channel : Prefs.get(this, Prefs.CH));
         if (ACTION_HELP.equals(action)) main.post(() -> { if (!helping) help(true); });       // works even if the radio was off
         if (!running) {
             running = true;
             channel = ch;
             refreshDiscovery();
             bridge.apply(true);
+            group.start();
         } else if (ch != channel) {
             channel = ch;
             dropAll();
             friends.clear();
+            group.reset();
             talkTarget = 0;
             talkTargetName = "Everyone";
             replyUntil = 0;
@@ -273,7 +280,7 @@ public class RadioService extends Service implements Tracker.Sink {
             refreshDiscovery();
         }
         publish();
-        return START_NOT_STICKY;
+        return START_STICKY;                                // the system may close us to save memory: come back by ourselves
     }
 
     @Override public void onDestroy() {
@@ -303,6 +310,8 @@ public class RadioService extends Service implements Tracker.Sink {
     }
 
     private void shutdown(String why) {
+        if (running) group.leave();
+        Prefs.put(this, Prefs.RADIO_ON, 0);
         boolean wasTracking = tracker.on;
         running = false;
         if (helping) {                                     // tell them now: the links close a moment later
@@ -420,6 +429,7 @@ public class RadioService extends Service implements Tracker.Sink {
     }
 
     @Override public void onFix(Location l) {
+        group.me(l);
         notifyMap();
         long now = SystemClock.uptimeMillis();
         long every = Prefs.saver(this) ? POS_EVERY_MS * 2 : POS_EVERY_MS;
@@ -455,12 +465,12 @@ public class RadioService extends Service implements Tracker.Sink {
 
     // ================================================================ find a friend
 
-    private static final long BEACON_MS = 4000;
+    private volatile long beaconMs = 4000;                    // how often to answer: faster for somebody close who is looking
     private Location liveFix;
     private long liveUntil, beaconUntil, lastFindBuzz;
     private boolean liveOn;
 
-    private final android.location.LocationListener liveGps = l -> { liveFix = l; notifyMap(); };
+    private final android.location.LocationListener liveGps = l -> { liveFix = l; group.me(l); notifyMap(); };
 
     /** GPS for a short while without recording a day. Main thread. */
     void live(long ms) {
@@ -469,7 +479,7 @@ public class RadioService extends Service implements Tracker.Sink {
             startFg();
             try {
                 getSystemService(android.location.LocationManager.class).requestLocationUpdates(
-                        android.location.LocationManager.GPS_PROVIDER, 2000, 0f, liveGps, Looper.getMainLooper());
+                        android.location.LocationManager.GPS_PROVIDER, 1000, 0f, liveGps, Looper.getMainLooper());
                 liveOn = true;
             } catch (SecurityException | IllegalArgumentException ignored) { }
         }
@@ -485,8 +495,8 @@ public class RadioService extends Service implements Tracker.Sink {
             long now = SystemClock.uptimeMillis();
             Location l = myFix();
             boolean fresh = l != null && SystemClock.elapsedRealtimeNanos() - l.getElapsedRealtimeNanos() < 20_000_000_000L;
-            if (now < beaconUntil && fresh && now - lastPosSent > BEACON_MS - 500) sendPos(l);
-            if (now < liveUntil) main.postDelayed(this, BEACON_MS); else stopLive();
+            if (now < beaconUntil && fresh && now - lastPosSent > pace() - 300) sendPos(l);
+            if (now < liveUntil) main.postDelayed(this, now < beaconUntil ? pace() : 4000); else stopLive();
         }
     };
 
@@ -504,14 +514,37 @@ public class RadioService extends Service implements Tracker.Sink {
     }
 
     /** A friend is looking for me. Answered only if I share my position; my wrist gets a short buzz the first time. */
-    private void onFind() {
+    private void onFind(int who, boolean glance) {
         if (Prefs.get(this, Prefs.SHARE_POS) != 1) return;
         long now = SystemClock.uptimeMillis();
-        if (now - lastFindBuzz > 120_000) buzz(80);
-        lastFindBuzz = now;
+        if (!glance) {                                       // their talk screen asks by itself: no need to bother anybody
+            if (now - lastFindBuzz > 120_000) buzz(80);
+            lastFindBuzz = now;
+        }
+        Friend f = friends.get(who);
+        Location l = myFix();
+        float m = f == null || l == null || Double.isNaN(f.lat) ? 100 : (float) Geo.metres(l.getLatitude(), l.getLongitude(), f.lat, f.lon);
+        long every = ShareRate.sendEveryMs(m, Prefs.saver(this), false);
+        beaconMs = now < beaconUntil ? Math.min(beaconMs, every) : every;
         beaconUntil = now + 35_000;
         live(35_000);
     }
+
+    /** Voice comes first: no more than one position every 3 s while somebody talks. */
+    private long pace() { return voiceOn ? Math.max(3000, beaconMs) : beaconMs; }
+
+    /** The talk screen is open: ask the friends nearest to me for quick positions, so their dots move. */
+    void askNear() {
+        Location l = myFix();
+        java.util.List<Friend> fs = new java.util.ArrayList<>();
+        long now = System.currentTimeMillis();
+        for (Friend f : friends.values()) if (f.id > 0 && (f.direct || now - f.time < HEARD_MS)) fs.add(f);
+        if (fs.isEmpty() || peers.isEmpty() || voiceOn) return;
+        live(35_000);
+        fs.sort((a, b) -> Double.compare(away(l, a), away(l, b)));
+        for (Friend f : fs.subList(0, Math.min(5, fs.size()))) { int id = f.id; io.execute(() -> originate(T_FIND, new byte[]{2}, 1, id)); }
+    }
+    private static double away(Location l, Friend f) { return l == null || Double.isNaN(f.lat) ? 1e9 : Geo.metres(l.getLatitude(), l.getLongitude(), f.lat, f.lon); }
 
     /** Riders heard in the last 3 minutes (directly or relayed). */
     private int groupSize() {
@@ -639,6 +672,7 @@ public class RadioService extends Service implements Tracker.Sink {
         if (!running) return;
         dropAll();
         friends.clear();
+        group.reset();
         talkTarget = 0;
         talkTargetName = "Everyone";
         replyUntil = 0;
@@ -831,7 +865,8 @@ public class RadioService extends Service implements Tracker.Sink {
         Friend f = friend(id, name, color, sport);
         f.direct = true;
         f.hops = 1;
-        main.post(() -> { updateStatus(); publish(); notifyMap(); });
+        final String called = name;
+        main.post(() -> { group.linked(id, called); updateStatus(); publish(); notifyMap(); });
     }
 
     private Friend friend(int id, String name, int color, int sport) {
@@ -879,9 +914,17 @@ public class RadioService extends Service implements Tracker.Sink {
 
     private void openPace(Peer p) {
         if (!p.iInitiated || p.sock == null) return;
-        try { p.pace = p.sock.getRemoteDevice().connectGatt(this, false, new android.bluetooth.BluetoothGattCallback() { }, BluetoothDevice.TRANSPORT_LE); }
+        try { p.pace = p.sock.getRemoteDevice().connectGatt(this, false, new android.bluetooth.BluetoothGattCallback() {
+                @Override public void onReadRemoteRssi(android.bluetooth.BluetoothGatt g, int rssi, int status) {
+                    if (status == android.bluetooth.BluetoothGatt.GATT_SUCCESS && LongRange.supported(adapter)) main.post(() -> p.far.signal(g, rssi, true, false));
+                }
+                @Override public void onPhyUpdate(android.bluetooth.BluetoothGatt g, int tx, int rx, int status) { main.post(() -> p.far.changed(tx, status)); }
+            }, BluetoothDevice.TRANSPORT_LE); }
         catch (RuntimeException ignored) { }
     }
+
+    /** How strong are the links I made? Asked now and then while awake; it never wakes the watch. */
+    void measure() { for (Peer p : peers) { android.bluetooth.BluetoothGatt g = p.pace; if (g != null) try { g.readRemoteRssi(); } catch (RuntimeException ignored) { } } }
 
     private static void closePace(Peer p) {
         android.bluetooth.BluetoothGatt g = p.pace;
@@ -911,6 +954,7 @@ public class RadioService extends Service implements Tracker.Sink {
         if (!linkedTo(p.id)) {
             Friend f = friends.get(p.id);
             if (f != null) f.direct = false;
+            if (running && !p.quiet) group.lost(p.id);
         }
         if (!running) return;
         if (peers.isEmpty()) {
@@ -1181,9 +1225,11 @@ public class RadioService extends Service implements Tracker.Sink {
         if (!markSeen(origin, s)) return;
         if (kind == T_START) voiceRadio(true); else if (kind == T_END) voiceRadio(false);
         int hops = Math.max(1, TTL - ttl + 1);
+        if (from != null && origin > 0) group.heard(origin, hops == 1);
+        if (kind == T_NOTE && from != null && kind != type && plain[MESH_HDR + 1] != Note.HELLO) group.carry(type, buf, len);          // one watch with internet serves everybody nearby
 
         // pass it on first (so playback never delays the rest of the group)
-        if (ttl > 1 && peers.size() > 1 && Prefs.get(this, Prefs.RELAY) == 1) {
+        if (ttl > 1 && peers.size() > (from == null ? 0 : 1) && Prefs.get(this, Prefs.RELAY) == 1) {
             byte[] f = frame(type, buf, len);
             f[3 + 6] = (byte) (ttl - 1);
             sendAll(f, from);
@@ -1234,9 +1280,16 @@ public class RadioService extends Service implements Tracker.Sink {
                 if (tx) stopTalk();
                 testFrom = origin;
                 break;
-            case T_REPORT:
+            case T_REPORT: {
+                Note note = Note.fromBytes(buf, bodyOff, bodyLen);
+                if (note != null) {
+                    if (forMe) { boolean net = pcm == injectPcm;           // notes only ever come in this way from the internet
+                        main.post(() -> group.note(origin, note, net)); }
+                    break;
+                }
                 if (BuildConfig.DEV && target == myId && bodyLen > 0) report(origin, new String(buf, bodyOff, bodyLen, StandardCharsets.UTF_8));
                 break;
+            }
             case T_BATT: {
                 if (bodyLen < 1) return;
                 Friend f = friends.get(origin);
@@ -1250,13 +1303,13 @@ public class RadioService extends Service implements Tracker.Sink {
                 if (bodyLen > 0) bridge.heard(origin, buf[bodyOff] == 1);
                 break;
             case T_FIND:
-                if (target == myId) main.post(this::onFind);
+                if (target == myId) { boolean glance = bodyLen > 0 && buf[bodyOff] == 2; main.post(() -> onFind(origin, glance)); }
                 break;
             case T_POS: {
                 if (bodyLen < 13) return;
                 ByteBuffer pb = ByteBuffer.wrap(buf, bodyOff, bodyLen);
                 float lat = pb.getFloat(), lon = pb.getFloat();
-                pb.getShort();
+                int alt = pb.getShort();
                 float kmh = pb.get() & 0xFF;
                 int color = pb.get() & 0xFF, sport = pb.get() & 0xFF;
                 String name = new String(buf, bodyOff + 13, bodyLen - 13, StandardCharsets.UTF_8).trim();
@@ -1267,6 +1320,7 @@ public class RadioService extends Service implements Tracker.Sink {
                 f.lon = lon;
                 f.kmh = kmh;
                 f.posTime = f.time;
+                group.place(origin, name, lat, lon, alt, Math.round(kmh));
                 notifyMap();
                 main.post(() -> { if (!peers.isEmpty()) { updateStatus(); publish(); } });
                 break;
@@ -1285,7 +1339,7 @@ public class RadioService extends Service implements Tracker.Sink {
         callAt = lastRxAt;
         long buzzMs = Vibes.play(vibrator, Prefs.vibeFor(this, origin), name);   // who's calling, by feel
         int lvl = Prefs.get(this, Prefs.VOICE);
-        speaker.begin(Loud.forSpeaker(RATE, lvl), lastRxAt + Math.min(buzzMs, MAX_VOICE_DELAY), Prefs.get(this, Prefs.SPEAKER) == 1, () -> main.post(this::heard));
+        speaker.begin(new Listen(lvl), lastRxAt + Math.min(buzzMs, MAX_VOICE_DELAY), Prefs.get(this, Prefs.SPEAKER) == 1, () -> main.post(this::heard));
         main.removeCallbacks(restoreVolume);
         if (lvl > 0) raiseVolume();
         rxName = name;
@@ -1555,7 +1609,7 @@ public class RadioService extends Service implements Tracker.Sink {
         rxLock.acquire(15_000);
         int lvl = Prefs.get(this, Prefs.VOICE);
         main.post(() -> { main.removeCallbacks(restoreVolume); if (lvl > 0) raiseVolume(); });
-        speaker.begin(Loud.forSpeaker(RATE, lvl), 0, Prefs.get(this, Prefs.SPEAKER) == 1, () -> main.post(() -> main.postDelayed(restoreVolume, 500)));
+        speaker.begin(new Listen(lvl), 0, Prefs.get(this, Prefs.SPEAKER) == 1, () -> main.post(() -> main.postDelayed(restoreVolume, 500)));
         Adpcm d = new Adpcm();
         short[] pcm = new short[1024];
         for (byte[] b : tape) { int n = d.decodeFrame(b, 0, b.length, pcm); if (n > 0) speaker.add(pcm, n); }
@@ -1611,8 +1665,9 @@ public class RadioService extends Service implements Tracker.Sink {
             short[] pair = new short[FRAME * 2];              // 40 ms per packet: half the radio bursts and wake-ups of 20 ms
             int held = 0;
             Adpcm encoder = new Adpcm();
-            Loud mic = Loud.forMic(RATE, 5000f, 14f * micGain);      // even level into the codec, whispers included
             int cut = Prefs.get(this, Prefs.NOISE);
+            SmoothVolume mic = SmoothVolume.forMic(micGain);       // even level into the codec, whispers included, never clipped
+            QuietGate gate = new QuietGate(cut);                    // closed between words, so nobody hears the wind turned up
             if (cut > 0 && (noiseCut == null || noiseCutLevel != cut)) { noiseCut = new NoiseCut(cut); noiseCutLevel = cut; }
             if (cut > 0) noiseCut.restart();
             float hpY = 0, hpX = 0;
@@ -1631,9 +1686,10 @@ public class RadioService extends Service implements Tracker.Sink {
                     }
                     frame[i] = (short) Math.max(-32768, Math.min(32767, s));
                 }
-                mic.hear(frame, m);
                 if (cut > 0) noiseCut.process(frame, m);
-                mic.process(frame, m);
+                gate.listen(frame, m);
+                mic.process(frame, m, cut == 0 || gate.isOpen());
+                gate.apply(frame, m);
                 System.arraycopy(frame, 0, pair, held, m);
                 held += m;
                 if (held < FRAME * 2) continue;
@@ -1668,6 +1724,40 @@ public class RadioService extends Service implements Tracker.Sink {
         if (len > 0) System.arraycopy(data, 0, f, 3, len);
         return f;
     }
+
+    // ---------------------------------------------------------------- what Group needs
+
+    /** Main thread. Returns the packet as it went out, for the mailbox. */
+    byte[] sendNote(Note n, int target) {
+        int s;
+        synchronized (seen) { s = seq = (seq + 1) & 0xFFFF; }
+        markSeen(myId, s);
+        byte[] b = n.toBytes(), p = new byte[MESH_HDR + b.length];
+        ByteBuffer.wrap(p).putInt(myId).putShort((short) s).put((byte) TTL).putInt(target).put(b);
+        byte[] f = pack(T_NOTE, p, MESH_HDR);
+        sendAll(f, null);                                  // only queues; each link has its own thread
+        return unframe(f);
+    }
+
+    /** From the mailbox: handled like any other packet, and passed on to friends without internet. */
+    void fromMail(byte[] p) {
+        if (running && p.length > MESH_HDR && (p[0] & ~Seal.FLAG) == T_NOTE) onMesh(null, p[0] & 0xFF, java.util.Arrays.copyOfRange(p, 1, p.length), p.length - 1, injectPcm);
+    }
+
+    static byte[] unframe(byte[] f) {                       // type + length + rest  ->  type + rest
+        byte[] p = new byte[f.length - 2];
+        p[0] = f[0];
+        System.arraycopy(f, 3, p, 1, f.length - 3);
+        return p;
+    }
+
+    boolean linkedAny() { return !peers.isEmpty(); }
+
+    void look() { if (running && peers.size() < MAX_LINKS) refreshDiscovery(); }
+
+    void tellGroup(String title, String text) { alert(13, title, text, false, new Intent(this, MessagesActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); }
+
+    void changed() { publish(); notifyMap(); }
 
     private void sendAll(byte[] f, Peer except) {
         boolean voice = (f[0] & ~Seal.FLAG) == T_AUDIO;

@@ -176,13 +176,13 @@ final class Loud {
         gain = next;
     }
 
-    private static float[] highPass(int rate, float f, float q) {
+    static float[] highPass(int rate, float f, float q) {
         double w = 2 * Math.PI * f / rate, c = Math.cos(w), al = Math.sin(w) / (2 * q), a0 = 1 + al;
         return new float[]{(float) ((1 + c) / 2 / a0), (float) (-(1 + c) / a0), (float) ((1 + c) / 2 / a0),
                 (float) (-2 * c / a0), (float) ((1 - al) / a0)};
     }
 
-    private static float[] peak(int rate, float f, float q, float db) {
+    static float[] peak(int rate, float f, float q, float db) {
         double A = Math.pow(10, db / 40), w = 2 * Math.PI * f / rate, c = Math.cos(w), al = Math.sin(w) / (2 * q), a0 = 1 + al / A;
         return new float[]{(float) ((1 + al * A) / a0), (float) (-2 * c / a0), (float) ((1 - al * A) / a0),
                 (float) (-2 * c / a0), (float) ((1 - al / A) / a0)};
