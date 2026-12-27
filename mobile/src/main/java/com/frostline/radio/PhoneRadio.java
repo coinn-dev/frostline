@@ -106,6 +106,7 @@ public final class PhoneRadio extends Service {
         awake = getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Frostline:call");
         awake.setReferenceCounted(false);
         startedAt = now();
+        Cleaner.load(this, p);
         h.post(() -> {
             BluetoothManager bm = getSystemService(BluetoothManager.class);
             BluetoothAdapter a = bm == null ? null : bm.getAdapter();
@@ -319,10 +320,11 @@ public final class PhoneRadio extends Service {
         lastVoice = -1;
         AudioManager am = getSystemService(AudioManager.class);
         am.requestAudioFocus(focus);                       // music goes quiet for a moment
-        speaker.begin(new Listen(1), 0, false, () -> h.post(() -> { if (talker == 0) am.abandonAudioFocusRequest(focus); }));
+        speaker.begin(listen = new Listen(1), 0, false, () -> h.post(() -> { if (talker == 0) am.abandonAudioFocusRequest(focus); }));
         h.postDelayed(silence, 500);
     }
     private boolean toMe;
+    private Listen listen;
     private final android.media.AudioFocusRequest focus = new android.media.AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
             .setAudioAttributes(new android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_MEDIA).setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH).build()).build();
 
@@ -332,7 +334,7 @@ public final class PhoneRadio extends Service {
         if (lastVoice >= 0 && (short) (s - lastVoice) <= 0) return;      // a late copy that came the long way round
         lastVoice = s;
         int n = ear.unpack(d, 0, d.length, note);
-        if (note) friend(talker, null).opus = true;
+        if (note) { friend(talker, null).opus = true; listen.clean = true; }
         if (n > 0) speaker.add(ear.pcm, n);
     }
 
@@ -518,6 +520,7 @@ public final class PhoneRadio extends Service {
     int talkerColour() { return talker == 0 ? 0 : friend(talker, null).colour; }
     List<String> log() { synchronized (log) { return new ArrayList<>(log); } }
     long dataUsed() { return mail == null ? 0 : mail.usedToday(); }
+    Note meetPoint() { return meet.active(now()); }
     boolean meeting() { return meet.active(now()) != null; }
     String meetText() {
         Location l = here;
@@ -537,6 +540,8 @@ public final class PhoneRadio extends Service {
             long age = (now() - f.placed) / 1000;
             s += "\n" + a.substring(2, 3).toUpperCase(Locale.US) + a.substring(3) + (age < 30 ? "" : age < 90 ? ", " + age + " s ago" : ", " + age / 60 + " min ago");
         }
+        String at = out ? "" : TrailMap.where(f.lat, f.lon);
+        if (!at.isEmpty()) s += "\n" + at;
         return s + (f.battery >= 0 ? "\nBattery " + f.battery + "%" : "");
     }
     boolean isOut(Friend f) { return f.heard == 0 || watch.isOut(f.id); }

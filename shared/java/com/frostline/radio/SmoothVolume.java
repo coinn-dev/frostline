@@ -9,6 +9,8 @@ public final class SmoothVolume {
     private final int AHEAD;                                  // 5 ms
     private final float ease, release, block;                // speeds below are per 20 ms
     private static final float CEILING = 29_000f;
+    private static final float UP = 0.08f, AWAY = 0.02f;
+    private static final double QUIETER = 1.015, LOUDER = 0.95;
 
     private final float target, maxGain;
     private final float[] delay, need;
@@ -28,12 +30,20 @@ public final class SmoothVolume {
         this.maxGain = maxGain;
     }
 
+    /** How loud it will probably be, so the first word starts at the right volume. */
+    SmoothVolume expect(float usual) {
+        level = usual;
+        gain = Math.min(maxGain, target / Math.max(usual, 1f));
+        started = true;
+        return this;
+    }
+
     /** For the microphone. boost: the "Mic boost" value, 1 to 4. */
     public static SmoothVolume forMic(int boost, int rate) { return new SmoothVolume(3_500f, 3f, 10f * boost, rate); }
 
     /** For incoming voice. callVolume: the "voiceLevel" setting, 0 to 3. */
     public static SmoothVolume forSpeaker(int callVolume, int rate) {
-        float[] loud = {4_500f, 14_000f, 19_000f, 24_000f};
+        float[] loud = {4_500f, 9_000f, 12_000f, 17_000f};
         return new SmoothVolume(loud[Math.max(0, Math.min(3, callVolume))], 1.5f, 16f, rate);
     }
 
@@ -44,10 +54,10 @@ public final class SmoothVolume {
         for (int i = 0; i < n; i++) e += (double) s[i] * s[i];
         float rms = (float) Math.sqrt(e / n), next = gain;
         if (talking && rms > level * 0.25f && rms > 15f) { // skip the dips between syllables
-            level = started ? level + (rms - level) * (rms > level ? 0.35f : 0.12f) * Math.min(1, n / block) : rms;
+            level = started ? level + (rms - level) * (rms > level ? UP : AWAY) * Math.min(1, n / block) : rms;
             float want = Math.min(maxGain, target / Math.max(level, 1f));
-            // Settles within a word: about 70 dB a second up, 95 down; faster for the first word.
-            float up = started ? (float) Math.pow(1.18, n / block) : 4f, down = started ? (float) Math.pow(0.80, n / block) : 0.2f;
+            // Slow enough that the voice keeps its own ups and downs: about 6 dB a second up, 22 down. At once for the first word.
+            float up = started ? (float) Math.pow(QUIETER, n / block) : 4f, down = started ? (float) Math.pow(LOUDER, n / block) : 0.2f;
             next = Math.max(gain * down, Math.min(gain * up, want));
             started = true;
         } else if (talking) {

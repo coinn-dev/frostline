@@ -28,6 +28,7 @@ final class PhoneMic extends Thread {
         AudioRecord r = null;
         NoiseSuppressor ns = null;
         MicChain chain = null;
+        Cleaner deep = null;
         VoicePack.Out pack = null;
         String why = null;
         long end = SystemClock.elapsedRealtime() + LIMIT_MS;
@@ -38,7 +39,8 @@ final class PhoneMic extends Thread {
             if (r.getState() != AudioRecord.STATE_INITIALIZED) throw new IllegalStateException();
             if (NoiseSuppressor.isAvailable() && (ns = NoiseSuppressor.create(r.getAudioSessionId())) != null) ns.setEnabled(!ai);     // one noise filter, not two
             r.startRecording();
-            chain = new MicChain(ai ? 2 : 0, true, 2);
+            deep = Cleaner.get();
+            chain = new MicChain(ai ? 2 : 0, true, 2, deep);
             pack = new VoicePack.Out(opus);
             short[] in = new short[MicChain.IN];
             int tail = 6;                                    // 60 ms more after letting go: the last sound is still on its way through
@@ -56,6 +58,7 @@ final class PhoneMic extends Thread {
             }
         } catch (RuntimeException e) { why = "The microphone is busy"; }
         if (chain != null) chain.close();
+        if (deep != null) deep.flush();
         if (pack != null) pack.close();
         if (ns != null) ns.release();
         if (r != null) { try { r.stop(); } catch (RuntimeException ignored) { } r.release(); }

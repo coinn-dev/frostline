@@ -9,7 +9,7 @@ and day tracking that exports to Slopes through the phone app.
 | `wear/` | Watch app: radio engine (`RadioService`), radio screen, settings, talk-to picker, map, tracking |
 | `shared/` | Radio code both apps use: notes, who is in range, meeting point, dots, voice levelling, last-resort internet |
 | `relay/` | The Cloudflare Worker that carries messages and voice to friends out of Bluetooth range. It only ever sees encrypted packets. `test/live.mjs` checks a running one |
-| `native/` | RNNoise 0.2 and Opus 1.5.2 with a small JNI layer (`voice.c`). Built libraries are in `shared/jni`, so a normal build doesn't need the NDK |
+| `native/` | RNNoise 0.2 and Opus 1.5.2 with a small JNI layer (`voice.c`), and DeepFilterNet3 in Rust (`clean/`, MIT or Apache-2.0). Built libraries are in `shared/jni`, so a normal build doesn't need the NDK |
 | `mobile/` | Phone app: a full radio of its own (`PhoneRadio`, `Watches`, `RadioTab`), plus the companion parts: rider profile, day cards (route + stats) and "Open in Slopes", watch-app install helper |
 | `install-frostline.bat` / `.sh` | One-command watch installers for Windows / Mac and Linux |
 

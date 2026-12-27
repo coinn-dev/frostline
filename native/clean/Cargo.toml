@@ -1,0 +1,18 @@
+[package]
+name = "frostclean"
+version = "1.0.0"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+deep_filter = { path = "libDF", default-features = false, features = ["tract"] }
+ndarray = "0.15"
+jni-sys = "0.3"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = true

@@ -138,6 +138,7 @@ public class SettingsActivity extends Activity {
             list.addView(WearList.header(c, "Talking"));
             choice("Talk button", Prefs.MODE, new String[]{"Hold to talk", "Tap on, tap off"});
             choice("Noise cancelling", Prefs.NOISE, NOISE_NAMES);
+            row("Noise remover", () -> Cleaner.describe(Prefs.sp(c)), () -> { }, 0);
             list.addView(WearList.button(c, "Hear my voice", false, () -> {
                 RadioService s = RadioService.get();
                 boolean ok = s != null && s.testVoice();

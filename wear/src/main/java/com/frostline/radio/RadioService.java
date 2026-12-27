@@ -237,6 +237,7 @@ public class RadioService extends Service implements Tracker.Sink {
         tracker = new Tracker(this, this);
         bridge = new Bridge(this);
         group = new Group(this, main);
+        Cleaner.load(this, Prefs.sp(this));
         seal = Prefs.seal(this);
         registerReceiver(battery, new android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED));
         getSystemService(NotificationManager.class).createNotificationChannel(
@@ -1354,7 +1355,7 @@ public class RadioService extends Service implements Tracker.Sink {
         callAt = lastRxAt;
         long buzzMs = Vibes.play(vibrator, Prefs.vibeFor(this, origin), name);   // who's calling, by feel
         int lvl = Prefs.get(this, Prefs.VOICE);
-        speaker.begin(new Listen(lvl), lastRxAt + Math.min(buzzMs, MAX_VOICE_DELAY), Prefs.get(this, Prefs.SPEAKER) == 1, () -> main.post(this::heard));
+        speaker.begin(listen = new Listen(lvl), lastRxAt + Math.min(buzzMs, MAX_VOICE_DELAY), Prefs.get(this, Prefs.SPEAKER) == 1, () -> main.post(this::heard));
         main.removeCallbacks(restoreVolume);
         if (lvl > 0) raiseVolume();
         rxName = name;
@@ -1388,7 +1389,7 @@ public class RadioService extends Service implements Tracker.Sink {
         if (!forMe || rxOrigin != origin) return;
         if ((short) (s - rxLastSeq) <= 0) return;           // late copy via a slower path: skip
         rxLastSeq = s;
-        if (note) group.speaksOpus(origin);
+        if (note) { group.speaksOpus(origin); Listen l = listen; if (l != null) l.clean = true; }
         lastRxAt = SystemClock.uptimeMillis();
         playAudio(buf, off, len, note);
     }
@@ -1633,12 +1634,15 @@ public class RadioService extends Service implements Tracker.Sink {
         return true;
     }
 
+    private volatile Listen listen;                         // the call being heard
+
     private void playTape() {
         testing = false;
         rxLock.acquire(15_000);
         int lvl = Prefs.get(this, Prefs.VOICE);
         main.post(() -> { main.removeCallbacks(restoreVolume); if (lvl > 0) raiseVolume(); });
-        speaker.begin(new Listen(lvl), 0, Prefs.get(this, Prefs.SPEAKER) == 1, () -> main.post(() -> main.postDelayed(restoreVolume, 500)));
+        speaker.begin(listen = new Listen(lvl), 0, Prefs.get(this, Prefs.SPEAKER) == 1, () -> main.post(() -> main.postDelayed(restoreVolume, 500)));
+        listen.clean = tapeNote;
         VoicePack.In d = new VoicePack.In();
         for (byte[] b : tape) { int n = d.unpack(b, 0, b.length, tapeNote); if (n > 0) speaker.add(d.pcm, n); }
         d.close();
@@ -1684,6 +1688,7 @@ public class RadioService extends Service implements Tracker.Sink {
         boolean timedOut = false, started = false;
         AudioRecord rec = null;
         MicChain chain = null;
+        Cleaner deep = null;
         VoicePack.Out pack = null;
         try {
             if (Prefs.get(this, Prefs.TALK_TONE) == 1) {
@@ -1696,7 +1701,7 @@ public class RadioService extends Service implements Tracker.Sink {
             platformFilters(rec.getAudioSessionId(), false);
             rec.startRecording();
             if (rec.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING) return false;
-            chain = new MicChain(Prefs.get(this, Prefs.NOISE), Prefs.get(this, Prefs.WIND) == 1, Prefs.MIC_X[Prefs.get(this, Prefs.MIC)]);
+            chain = new MicChain(Prefs.get(this, Prefs.NOISE), Prefs.get(this, Prefs.WIND) == 1, Prefs.MIC_X[Prefs.get(this, Prefs.MIC)], deep = Cleaner.get());
             pack = new VoicePack.Out(testing || group.everyoneHasOpus(txTarget));
             byte[] name = nameBytes(), start = ByteBuffer.allocate(2 + name.length).put((byte) Prefs.myColorIdx(this)).put((byte) Prefs.mySport(this)).put(name).array();
             say(T_START, start, start.length);
@@ -1724,6 +1729,7 @@ public class RadioService extends Service implements Tracker.Sink {
                 rec.release();
             }
             if (chain != null) chain.close();
+            if (deep != null) deep.flush();
             if (pack != null) pack.close();
             if (started) endTalk(no, timedOut);
         }

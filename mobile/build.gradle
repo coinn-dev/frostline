@@ -9,8 +9,8 @@ android {
         applicationId 'com.frostline.radio'
         minSdk 29
         targetSdk 35
-        versionCode 56
-        versionName '4.6'
+        versionCode 57
+        versionName '4.7'
     }
     // what the bundled watch app is, so the phone knows when the watch is behind
     def wearGradle = file("${rootDir}/wear/build.gradle").text
@@ -37,9 +37,11 @@ android {
         }
     }
     sourceSets { main { assets.srcDirs += [wearApkDir] } }
-    androidResources { noCompress 'apk' }
+    androidResources { noCompress 'apk', 'bin' }
+    packaging { jniLibs.excludes += 'lib/armeabi-v7a/libfrostclean.so' }     // old 32-bit phones use the light noise remover
     sourceSets.main.jniLibs.srcDirs += '../shared/jni'      // RNNoise and Opus, built from native/
     sourceSets.main.java.srcDirs += '../shared/java'      // radio code both apps use
+    sourceSets.main.assets.srcDirs += '../shared/assets'  // the noise remover's model
     sourceSets.main.assets.srcDirs += '../resorts'      // resort maps built into both apps
     compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
     lint { checkReleaseBuilds false; abortOnError false }

@@ -99,6 +99,7 @@ public class PhoneActivity extends Activity {
         shown = false;
         radio.stop();
         Store.sp(this).unregisterOnSharedPreferenceChangeListener(onStore);
+        if (map != null) map.rest();
         super.onStop();
     }
 
@@ -354,7 +355,7 @@ public class PhoneActivity extends Activity {
 
         switch (tab) {
             case RADIO: if (shown) radio.show(root, dock); break;
-            case MAPS: mapsCard(); break;
+            case MAPS: mapView(); mapsCard(); break;
             case DAYS: daysTab(); break;
             case SETUP: setupTab(typed); break;
             default: startCard(); tripCard();
@@ -610,6 +611,45 @@ public class PhoneActivity extends Activity {
     private static volatile String busy;            // resort being downloaded
     private static volatile String busyStep = "";
     private List<String[]> found;
+
+    private TrailMap map;
+
+    /** The mountain itself: you, your friends and the runs. */
+    private void mapView() {
+        if (map == null) { map = new TrailMap(this); map.open(); } else if (map.stale()) map.open();
+        if (map.getParent() != null) ((android.view.ViewGroup) map.getParent()).removeView(map);
+        android.widget.FrameLayout f = new android.widget.FrameLayout(this);
+        f.setBackground(new Key(S1, dp(14)));
+        f.setClipToOutline(true);
+        f.setOutlineProvider(new android.view.ViewOutlineProvider() {
+            @Override public void getOutline(View v, android.graphics.Outline o) { o.setRoundRect(0, 0, v.getWidth(), v.getHeight(), dp(14)); }
+        });
+        f.addView(map, new android.widget.FrameLayout.LayoutParams(-1, -1));
+        TextView name = button(TrailMap.name().isEmpty() ? "Choose a resort" : TrailMap.name(), false, v -> {
+            List<TrailMap.Pack> ps = TrailMap.packs(this);
+            String[] n = new String[ps.size()];
+            for (int i = 0; i < n.length; i++) n[i] = ps.get(i).name;
+            new android.app.AlertDialog.Builder(this).setTitle("Show a map").setItems(n, (d, i) -> map.open(ps.get(i))).show();
+        });
+        map.changed = () -> name.setText((TrailMap.name().isEmpty() ? "Choose a resort" : TrailMap.name()).toUpperCase(Locale.ROOT));
+        android.widget.FrameLayout.LayoutParams at = new android.widget.FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.START);
+        at.setMargins(dp(10), dp(10), dp(10), 0);
+        f.addView(name, at);
+        LinearLayout keys = new LinearLayout(this);
+        TextView me = button("Me", true, v -> { if (!map.me()) Toast.makeText(this, "You aren't on this map, or GPS hasn't found you yet", Toast.LENGTH_LONG).show(); });
+        LinearLayout.LayoutParams gap = new LinearLayout.LayoutParams(-2, -2);
+        gap.setMarginStart(dp(8));
+        keys.addView(button("Resort", false, v -> map.resort()));
+        keys.addView(me, gap);
+        at = new android.widget.FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.END);
+        at.setMargins(0, 0, dp(10), dp(10));
+        f.addView(keys, at);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, Math.round(getResources().getDisplayMetrics().heightPixels * 0.62f));
+        lp.setMargins(0, dp(16), 0, 0);
+        root.addView(f, lp);
+    }
+
+    boolean light() { return Look.lum(BG) > 0.4; }
 
     private void mapsCard() {
         LinearLayout card = card("Trail maps for the watch");

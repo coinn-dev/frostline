@@ -95,6 +95,7 @@ final class RadioTab implements SensorEventListener {
         TextView why = a.text("Used only when a friend is out of range. An hour of talking is about 15 MB. Wi-Fi doesn't count.", 13, a.T2, PhoneActivity.REG);
         why.setLineSpacing(0, 1.3f);
         set.addView(why, a.gap(10));
+        row(set, "Noise remover", Cleaner.describe(p), v -> { });
         if (s != null) set.addView(a.button("Radio off", false, v -> {
             a.startService(new Intent(a, PhoneRadio.class).setAction("off"));
             h.postDelayed(a::build, 300);

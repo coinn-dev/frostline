@@ -6,7 +6,8 @@ package com.frostline.radio;
  */
 final class VoicePack {
     static final int T_AUDIO = 2, T_NOTE = 9;
-    private static final int HEAD = 3, BITS = 20_000;
+    private static final int HEAD = 3;
+    private static final int BITS = 32_000;
 
     /** Is this Note packet voice? */
     static boolean isVoice(byte[] b, int off, int len) { return len > HEAD && b[off] == 1 && b[off + 1] == Note.VOICE; }

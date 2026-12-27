@@ -59,3 +59,14 @@ real topography behind. Buttons, rows and panels are the same rounded cap (`Key`
 - Calls carry a list of who needs them (online and not heard over Bluetooth), three 40 ms pieces to a message. A speaker who is online sends for themselves; otherwise the lowest rider id online nearby does. Whoever receives passes it on over Bluetooth, so one person's data serves everybody beside them.
 - Daily mobile data: Off, 1 MB (notes only), 50 MB (default) or 200 MB. Wi-Fi isn't counted. The last megabyte is kept for notes.
 - Help calls go over the line only live, never from the mailbox: an old one must not raise an alarm.
+
+## Voice (4.7)
+- Noise out: `Cleaner` runs DeepFilterNet3 (`native/clean`, model in `shared/assets/voice.bin`) on devices that pass a one-time speed test (6 of every 10 ms). Others use RNNoise. It loads in the background when the radio starts and is never tried again after a crash.
+- `MicChain` leaves in as much of the untouched sound as it can: what is left of the noise stays 37 dB below the voice. Between words it turns down, not off.
+- Volume moves slowly (6 dB a second up) so a voice keeps its own ups and downs. Opus at 32 kbit/s.
+- `Listen` treats 4.5+ voices as clean: no second gate. The loudest call volume is 2 dB quieter than in 4.5 and far less squashed.
+
+## Maps (4.7)
+- Phone: `TrailMap` paints the same `.flp` packs on a background thread into one picture, half as large again as the view; gestures only move the picture. You, friends and the meeting point are drawn live.
+- Watch: the simple map has faint terrain and names. Keys hide after 5 s; the first touch only brings them back.
+- "On Skyline", "At Gondola Adam": the nearest named run or lift within 45 m.

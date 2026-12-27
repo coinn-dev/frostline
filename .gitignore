@@ -17,3 +17,4 @@ local.properties
 *.jks
 
 native/build/
+native/clean/target/

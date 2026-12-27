@@ -251,7 +251,10 @@ public class MapView extends View {
                 drawTerrain(lc);
                 drawGround(lc);
                 drawPistes(lc);
-            } else drawSimple(lc);
+            } else {
+                drawTerrain(lc);
+                drawSimple(lc);
+            }
             cx = sx;
             cy = sy;
             layerX = offX; layerY = offY; layerMpp = mpp; layerVer = ver; layerLook = look;
@@ -269,7 +272,9 @@ public class MapView extends View {
         float y0 = (float) ((PisteData.gLat0 - oLat) * 110540), y1 = (float) ((PisteData.gLat1 - oLat) * 110540);
         float inv = 1f / mpp;
         tr.set(cx + (x0 - offX) * inv, cy - (y1 - offY) * inv, cx + (x1 - offX) * inv, cy - (y0 - offY) * inv);
+        bmpPaint.setAlpha(full ? 255 : Ui.light ? 170 : 230);     // the simple map: just enough to see the mountain
         if (terrain != null) c.drawBitmap(terrain, null, tr, bmpPaint);
+        if (!full) return;
         // contours: every 20 m when zoomed in, every 100 m always
         p.setStyle(Paint.Style.STROKE);
         p.setStrokeWidth(Math.max(1f, R * 0.004f));
@@ -544,14 +549,18 @@ public class MapView extends View {
         p.setStrokeJoin(Paint.Join.ROUND);
         p.setStrokeCap(Paint.Cap.ROUND);
         pick(true);
-        int cable = Look.mix(ground(), Ui.T1, 0.50f);
-        float dashLen = R * 0.04f;
-        p.setPathEffect(new android.graphics.DashPathEffect(new float[]{dashLen, dashLen}, 0));
-        for (Trail t : shown) {
+        int cable = Look.mix(ground(), Ui.T1, 0.78f);
+        List<Trail> lifts = new ArrayList<>(shown);
+        for (Trail t : lifts) {                                                 // a thin line with a station at each end
             toPath(t.m);
-            stroke(c, cable, R * 0.013f);
+            stroke(c, ground(), R * 0.030f);
+            stroke(c, cable, R * 0.012f);
+            p.setStyle(Paint.Style.FILL);
+            for (int e = 0; e < 2; e++) {
+                int k = e == 0 ? 0 : t.m.length - 2;
+                c.drawCircle(cx + (t.m[k] - offX) / mpp, cy - (t.m[k + 1] - offY) / mpp, R * 0.021f, p);
+            }
         }
-        p.setPathEffect(null);
         pick(false);
         float w = Math.max(R * 0.030f, Math.min(R * 0.062f, 20f / mpp));
         for (int pass = 0; pass < 2; pass++) for (Trail t : shown) {
@@ -564,13 +573,13 @@ public class MapView extends View {
                 if (!Ui.light) stroke(c, 0xFF000000, w * 0.56f);
             }
         }
-        if (mpp > 5) return;                                                    // names only once there is room for them
+        if (mpp > 11.5f) return;                                                  // names only once there is room for them
         java.util.HashSet<String> said = new java.util.HashSet<>();
-        for (Trail t : shown) {
-            if (placed.size() >= 3) break;
+        for (int pass = 0; pass < 2; pass++) for (Trail t : pass == 0 ? lifts : shown) {          // lifts first: that is what people meet at
+            if (placed.size() >= (pass == 0 ? 3 : 5)) break;
             if (t.name.isEmpty() || said.contains(t.name)) continue;
             int was = placed.size();
-            along(c, t.m, t.name, false);
+            along(c, t.m, t.name, t.lift);
             if (placed.size() > was) said.add(t.name);
         }
     }
@@ -746,7 +755,7 @@ public class MapView extends View {
     }
 
     private boolean free(float x, float y, float hw, float hh) {
-        if (y - hh < cy - R * TOP || y + hh > cy + R * BOT || (x - cx) * (x - cx) + (y - cy) * (y - cy) > R * R * 0.62f) return false;
+        if (y - hh < cy - R * (full ? TOP : 0.62f) || y + hh > cy + R * (full ? BOT : 0.7f) || (x - cx) * (x - cx) + (y - cy) * (y - cy) > R * R * 0.62f) return false;
         for (RectF r : placed) if (r.intersects(x - hw, y - hh, x + hw, y + hh)) return false;
         placed.add(new RectF(x - hw, y - hh, x + hw, y + hh));
         return true;
@@ -961,9 +970,49 @@ public class MapView extends View {
         return false;
     }
 
+    private static final long KEYS_MS = 5_000;
+    private long keysUntil = android.os.SystemClock.uptimeMillis() + KEYS_MS;
+
+    /** The keys step aside after a few seconds, so the map has the whole glass. Any touch brings them back. */
+    private boolean keysShown() { return android.os.SystemClock.uptimeMillis() < keysUntil; }
+    private void showKeys() {
+        keysUntil = android.os.SystemClock.uptimeMillis() + KEYS_MS;
+        removeCallbacks(redraw);
+        postDelayed(redraw, KEYS_MS + 50);
+        invalidate();
+    }
+    private final Runnable redraw = this::invalidate;
+    @Override protected void onAttachedToWindow() { super.onAttachedToWindow(); showKeys(); }
+
+    /** "ON SKYLINE", "AT GONDOLA ADAM", or "" */
+    private String where(Location me) {
+        if (me == null || pisteM.length != PisteData.lines.size() || Double.isNaN(oLat)) return "";
+        float x = (float) ((me.getLongitude() - oLon) * kx0), y = (float) ((me.getLatitude() - oLat) * 110540), best = 45;
+        PisteData.Line at = null;
+        for (int i = 0; i < pisteM.length; i++) {
+            PisteData.Line l = PisteData.lines.get(i);
+            float[] b = box[i], m = pisteM[i];
+            if (l.kind > PisteData.K_LIFT || l.name.isEmpty() || x < b[0] - best || x > b[2] + best || y < b[1] - best || y > b[3] + best) continue;
+            for (int k = 0; k + 3 < m.length; k += 2) {
+                float dx = m[k + 2] - m[k], dy = m[k + 3] - m[k + 1], n = dx * dx + dy * dy, u = n == 0 ? 0 : Math.max(0, Math.min(1, ((x - m[k]) * dx + (y - m[k + 1]) * dy) / n));
+                float d = (float) Math.hypot(m[k] + u * dx - x, m[k + 1] + u * dy - y) + (l.kind == PisteData.K_LIFT ? 12 : 0);
+                if (d < best) { best = d; at = l; }
+            }
+        }
+        return at == null ? "" : ((at.kind == PisteData.K_LIFT ? "AT " : "ON ") + at.name).toUpperCase(Locale.ROOT);
+    }
+
     private void drawOverlay(Canvas c, Tracker t, Location me) {
         Context ctx = getContext();
         boolean tracking = t != null && t.on;
+        String place = where(me);
+        if (!keysShown() && msg == null && !needMap(me) && !Double.isNaN(cLat)) {
+            keyCount = 0;
+            String s = tracking ? Prefs.speedNum(ctx, t.kmh) + " " + Prefs.speedUnit(ctx) : "";
+            if (!s.isEmpty()) label(c, s, cx, cy - R * 0.74f, R * 0.17f, Ui.T1);
+            if (!place.isEmpty()) label(c, place, cx, cy - R * (s.isEmpty() ? 0.78f : 0.62f), R * 0.085f, Ui.T1);
+            return;
+        }
         float w = getWidth(), h = getHeight();
 
         // ---- keys floating on the map, which runs to the edge of the glass
@@ -978,13 +1027,13 @@ public class MapView extends View {
         if (tracking) {
             big = Prefs.speedNum(ctx, t.kmh) + " " + Prefs.speedUnit(ctx);
             double alt = t.altitude();
-            small = Double.isNaN(alt) ? "NO ALTITUDE YET" : Prefs.vert(ctx, alt) + " HIGH";
+            small = !place.isEmpty() ? place : Double.isNaN(alt) ? "NO ALTITUDE YET" : Prefs.vert(ctx, alt) + " HIGH";
         } else if (away) {
             big = PisteData.packName;
             small = "CHANGE MAP";
         } else {
             big = "TODAY";
-            small = PisteData.packName != null ? PisteData.packName.toUpperCase(Locale.ROOT) : "TAP FOR STATS";
+            small = !place.isEmpty() ? place : PisteData.packName != null ? PisteData.packName.toUpperCase(Locale.ROOT) : "TAP FOR STATS";
         }
         Ui.text(c, p, small, cx, cy - R * 0.79f + dTop, R * 0.07f, Ui.T2, Ui.MONO, R * 0.9f);
         Ui.text(c, p, big.toUpperCase(Locale.ROOT), cx, cy - R * 0.66f + dTop, R * 0.14f, Ui.T1, Ui.KEY, R * 1.0f);
@@ -1083,6 +1132,8 @@ public class MapView extends View {
 
     // ---------------------------------------------------------------- touch
 
+    private boolean hidden;                                   // this touch only brings the keys back
+
     private void letGo() {
         if (touchX < 0) return;
         touchX = touchY = -1;
@@ -1096,6 +1147,8 @@ public class MapView extends View {
                 downX = lastX = e.getX();
                 downY = lastY = e.getY();
                 dragging = false;
+                hidden = !statsPage && !keysShown() && keyCount == 0;
+                showKeys();
                 if (!statsPage && onKey(downX, downY)) {
                     touchX = downX;
                     touchY = downY;
@@ -1119,7 +1172,7 @@ public class MapView extends View {
             }
             case MotionEvent.ACTION_UP:
                 letGo();
-                if (!dragging) tap(e.getX(), e.getY());
+                if (!dragging && !hidden) tap(e.getX(), e.getY());
                 return true;
             case MotionEvent.ACTION_CANCEL:
                 letGo();
