@@ -6,6 +6,8 @@ Snow radio for Galaxy Watch (Wear OS 3+): group push-to-talk over a Bluetooth re
 one-to-one calls through the group, per-caller vibrations, a Slopes-style trail map with friends on it,
 and day tracking that exports to Slopes through the phone app.
 
+**[Is it safe?](SECURITY.md)** What it can and can't do, why it asks for each permission, and how to check.
+
 | Folder | What |
 |---|---|
 | `wear/` | Watch app: radio engine (`RadioService`), radio screen, settings, talk-to picker, map, tracking |
