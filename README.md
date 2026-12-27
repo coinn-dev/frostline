@@ -1,3 +1,5 @@
+<img src="logo.svg" width="96" alt="">
+
 # Frostline
 
 Snow radio for Galaxy Watch (Wear OS 3+): group push-to-talk over a Bluetooth relay mesh, private

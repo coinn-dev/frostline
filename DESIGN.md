@@ -140,3 +140,6 @@ real topography behind. Buttons, rows and panels are the same rounded cap (`Key`
 - Packets are type 9 with format 2 and a second byte that older versions take for a hello, so they relay it, ignore it, and never put it in the internet mailbox. Bluetooth, and the phones' Wi-Fi link while that is up; never mobile data.
 - One switch per device, on by default. Off: nothing is kept or fetched, and the hello says so. Boosters take no part.
 - `Replay` now queues 0.9 s. It used to stop at 0.4 s, but after a choppy call the speaker waits for up to 0.7 s, so playback could hang.
+
+## Logo (4.17)
+- A peak with its snow line, the "frost line", and a signal coming off the top. `logo_front` on orange `@color/logo`, as an adaptive icon, so every launcher cuts its own shape. `logo_one` is the one-colour version for Android 13 themed icons, `ic_stat_radio` the notification sign. `logo.svg` is the picture for GitHub.
