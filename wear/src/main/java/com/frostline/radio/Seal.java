@@ -3,7 +3,6 @@ package com.frostline.radio;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
-import java.security.SecureRandom;
 
 import javax.crypto.Cipher;
 import javax.crypto.SecretKeyFactory;
@@ -15,13 +14,12 @@ import javax.crypto.spec.SecretKeySpec;
  * The group code. Everything a watch sends is encrypted and signed with a key made from the code (AES-128-GCM), so
  * watches without it can neither listen nor talk. The channel byte that watches advertise is mixed with the code too,
  * so different groups on one channel don't even try to link. A short code can be guessed by someone determined with a
- * recording and a fast computer; it stops everyone else.
+ * recording and a fast computer, so Code suggests a long one. Fresh stops recordings from being played back.
  */
 final class Seal {
     static final int EXTRA = 20, FLAG = 0x20;                  // 8 bytes nonce + 12 bytes signature; FLAG marks a sealed packet type
     private final SecretKeySpec key;
     private final byte tag;
-    private final SecureRandom rnd = new SecureRandom();
 
     private Seal(byte[] k) {
         key = new SecretKeySpec(k, 0, 16, "AES");
@@ -54,11 +52,13 @@ final class Seal {
 
     /** head stays readable (relays need it) but is signed; the rest is encrypted. */
     byte[] close(int type, byte[] p, int head) throws GeneralSecurityException {
-        long nonce = rnd.nextLong();
+        long nonce = Fresh.number();                         // used once, and says when
         int origin = head >= 4 ? ByteBuffer.wrap(p).getInt() : 0;
         byte[] body = cipher(Cipher.ENCRYPT_MODE, type, p, head, nonce, origin).doFinal(p, head, p.length - head);
         return ByteBuffer.allocate(head + 8 + body.length).put(p, 0, head).putLong(nonce).put(body).array();
     }
+
+    static long number(byte[] b, int head) { return ByteBuffer.wrap(b).getLong(head); }
 
     /** @return the plain packet, or null if it wasn't made with this code. */
     byte[] open(int type, byte[] b, int len, int head) {

@@ -121,7 +121,7 @@ final class Group {
     boolean smallVoice() { return small.needed(now()); }
     void extreme(boolean any) { if (small.mine(any) && s.linkedAny()) hello(0); }
 
-    private void hello(int flags) { s.sendNote(Note.hello(id(), flags | (VoiceLib.OK ? Note.CAN_OPUS | small.flags() | catchUp.flags() : 0)), 0); lastSaid = now(); }
+    private void hello(int flags) { s.fresh.save(Prefs.sp(s)); s.sendNote(Note.hello(id(), flags | (VoiceLib.OK ? Note.CAN_OPUS | small.flags() | catchUp.flags() : 0)), 0); lastSaid = now(); }
 
     // ---- who is where
 

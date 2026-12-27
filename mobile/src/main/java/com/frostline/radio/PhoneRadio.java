@@ -26,6 +26,7 @@ public final class PhoneRadio extends Service {
 
     private final HandlerThread thread = new HandlerThread("radio");
     private Handler h;
+    private final Fresh fresh = new Fresh();
     private Core core;
     private final Handler screen = new Handler(android.os.Looper.getMainLooper());
     private Watches watches;
@@ -108,6 +109,7 @@ public final class PhoneRadio extends Service {
         if (me == 0) { me = new java.security.SecureRandom().nextInt(2_147_483_646) + 1; p.edit().putInt("id", me).apply(); }
         thread.start();
         h = new Handler(thread.getLooper());
+        fresh.load(p);
         awake = getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Frostline:call");
         awake.setReferenceCounted(false);
         startedAt = now();
@@ -135,6 +137,8 @@ public final class PhoneRadio extends Service {
         String k = p.getString("key", "");
         key = k.isEmpty() ? null : Base64.decode(k, Base64.NO_WRAP);
         core = new Core(me, key, this::packet);
+        core.fresh = fresh;
+        if (watches != null) watches.fresh = fresh;
         synchronized (friends) { friends.clear(); }
         watch = new FriendWatch();
         small.clear();
@@ -147,7 +151,7 @@ public final class PhoneRadio extends Service {
         if (booster && stay == null) { stay = getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Frostline:booster"); stay.setReferenceCounted(false); }
         if (stay != null) if (booster) stay.acquire(); else if (stay.isHeld()) stay.release();
         if (watches != null) watches.booster = booster;
-        if (watches != null) watches.start(channel(this), key, Proto.intro(me, Store.color(this), Store.sport(this), name(), key));
+        if (watches != null) { byte[] k0 = key; watches.start(channel(this), k0, () -> Proto.intro(me, Store.color(this), Store.sport(this), name(), k0)); }
         locate();
         sayHello(Note.ANSWER_ME);
         show();
@@ -221,6 +225,7 @@ public final class PhoneRadio extends Service {
 
     @Override public void onDestroy() {
         on = null;
+        fresh.save(prefs(this));
         HomeLogo.refresh(this);
         if (h != null) h.post(() -> {
             h.removeCallbacksAndMessages(null);
@@ -639,6 +644,7 @@ public final class PhoneRadio extends Service {
     }
 
     private void sayHello(int flags) {
+        fresh.save(prefs(this));
         core.send(Proto.NOTE, 0, Note.hello(newId(), flags | (VoiceLib.OK ? Note.CAN_OPUS | small.flags() | catchUp.flags() : 0) | (booster ? Note.BOOSTER : 0)).toBytes());
         lastSent = now();
     }

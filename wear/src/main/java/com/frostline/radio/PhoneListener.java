@@ -19,6 +19,7 @@ public class PhoneListener extends WearableListenerService {
             else if ("/zello".equals(path)) PhoneLink.saveZello(this, m);
             else if ("/goto".equals(path)) Trail.fromPhone(this, m);
             else if ("/close".equals(path)) Trail.applyClose(this, m);
+            else if ("/code".equals(path)) PhoneLink.saveCode(this, m);
             else if ("/update".equals(path)) Updater.receive(this, m);
             else if (path.startsWith("/mappack/")) PhoneLink.savePack(this, m);
         }

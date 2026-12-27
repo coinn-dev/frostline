@@ -93,7 +93,7 @@ public class SettingsActivity extends Activity {
             if (now != null && now.replay.any()) list.addView(WearList.button(c, "Play last call", false, () -> { if (!now.playAgain()) Toast.makeText(c, "Somebody is talking", Toast.LENGTH_SHORT).show(); }));
             list.addView(WearList.button(c, "Directions", false, () -> startActivity(new Intent(c, DirectionsActivity.class))));
             list.addView(WearList.button(c, "Find a friend", false, () -> startActivity(new Intent(c, TalkToActivity.class).putExtra(TalkToActivity.EXTRA_FIND, true))));
-            row("Group code", () -> Prefs.code(c).isEmpty() ? "Not set" : Prefs.code(c), () -> startActivity(new Intent(c, CodeActivity.class)), 0);
+            row("Group code", () -> Prefs.code(c).isEmpty() ? "Not set, anybody can listen" : Code.show(Prefs.code(c)) + (Code.weak(Prefs.code(c)) ? ", easy to guess" : ""), () -> startActivity(new Intent(c, CodeActivity.class)), 0);
             list.addView(WearList.button(c, "Group today", false, () -> startActivity(new Intent(c, DayActivity.class))));
             row("Lifts close", () -> LastLift.time(Prefs.get(c, Prefs.CLOSE)), () -> Trail.setClose(c, LastLift.next(Prefs.get(c, Prefs.CLOSE))), 0);
             choice("Call volume", Prefs.VOICE, VOLUMES);
@@ -139,7 +139,7 @@ public class SettingsActivity extends Activity {
         }
         if (onboard) {
             list.addView(WearList.header(c, "Your group"));
-            row("Group code", () -> Prefs.code(c).isEmpty() ? "Not set" : Prefs.code(c), () -> startActivity(new Intent(c, CodeActivity.class)), 0);
+            row("Group code", () -> Prefs.code(c).isEmpty() ? "Not set, anybody can listen" : Code.show(Prefs.code(c)) + (Code.weak(Prefs.code(c)) ? ", easy to guess" : ""), () -> startActivity(new Intent(c, CodeActivity.class)), 0);
             list.addView(WearList.note(c, "Pick a number together and type the same one on every watch. It keeps strangers out"));
             list.addView(WearList.button(c, "Done", true, () -> {
                 Prefs.sp(c).edit().putBoolean(Prefs.PROFILE_SET, true).apply();

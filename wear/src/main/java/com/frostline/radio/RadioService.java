@@ -144,6 +144,7 @@ public class RadioService extends Service implements Tracker.Sink {
         final OutputStream out;
         final boolean iInitiated;
         volatile int id;
+        volatile boolean greeted;                           // has said who they are, with our code
         volatile String name = "Friend";
         final Outbox box;
         volatile android.bluetooth.BluetoothGatt pace;     // only used to ask for a quicker link while somebody talks
@@ -194,6 +195,7 @@ public class RadioService extends Service implements Tracker.Sink {
     private volatile BluetoothServerSocket server;
 
     private volatile boolean running, tx, rx, scanning;
+    final Fresh fresh = new Fresh();
     private volatile int state = OFF;
     private volatile String status = "Starting", rxName = "";
     private volatile int rxColor, rxSport, rxOrigin, rxId;
@@ -244,6 +246,7 @@ public class RadioService extends Service implements Tracker.Sink {
         trail = new Trail(this, main);
         Cleaner.load(this, Prefs.sp(this));
         seal = Prefs.seal(this);
+        fresh.load(Prefs.sp(this));
         registerReceiver(battery, new android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED));
         getSystemService(NotificationManager.class).createNotificationChannel(
                 new NotificationChannel(NOTIF_CH, "Radio", NotificationManager.IMPORTANCE_LOW));
@@ -291,6 +294,7 @@ public class RadioService extends Service implements Tracker.Sink {
 
     @Override public void onDestroy() {
         shutdown("Radio off");
+        fresh.save(Prefs.sp(this));
         try { unregisterReceiver(battery); } catch (IllegalArgumentException ignored) { }
         speaker.end();
         ear.close();
@@ -881,6 +885,7 @@ public class RadioService extends Service implements Tracker.Sink {
         p.box.put(pack(T_HELLO, hello(), 0), false);
         p.box.start();
         new Thread(() -> readLoop(p), "rx").start();
+        main.postDelayed(() -> { if (!p.greeted && peers.contains(p)) { p.quiet = true; closeQuietly(p.sock); } }, 15_000);      // whoever says nothing doesn't keep a place from a friend
         main.post(() -> {
             boolean first = state != CONNECTED;
             state = CONNECTED;
@@ -1321,6 +1326,8 @@ public class RadioService extends Service implements Tracker.Sink {
                 if (kind == T_HELLO) {
                     byte[] h = g == null ? buf : g.open(kind, buf, len, 0);
                     if (h == null) { hangUp(p); break; }                                       // wrong code: hang up
+                    if (g != null && h.length >= 4 && !fresh.ok(ByteBuffer.wrap(h).getInt(), true, Seal.number(buf, 0))) { p.quiet = true; closeQuietly(p.sock); break; }      // a recording of a friend
+                    p.greeted = true;
                     onHello(p, h, g == null ? len : h.length);
                 } else if (kind >= T_START && kind <= T_TEST && len >= MESH_HDR) onMesh(p, type, buf, len, pcm);
             }
@@ -1345,6 +1352,7 @@ public class RadioService extends Service implements Tracker.Sink {
             plain = g == null ? null : g.open(kind, buf, len, MESH_HDR);
             if (plain == null) return;
             plainLen = plain.length;
+            if (!fresh.ok(origin, kind <= T_END || kind == T_TEST || kind == T_NOTE && VoicePack.isVoice(plain, MESH_HDR, plainLen - MESH_HDR), Seal.number(buf, MESH_HDR))) return;      // a recording
         }
         if (!markSeen(origin, s)) return;
         if (kind == T_START) voiceRadio(true); else if (kind == T_END) voiceRadio(false);

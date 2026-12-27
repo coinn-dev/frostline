@@ -83,6 +83,7 @@
                 <data android:scheme="wear" android:host="*" android:pathPrefix="/zello" />
                 <data android:scheme="wear" android:host="*" android:pathPrefix="/goto" />
                 <data android:scheme="wear" android:host="*" android:pathPrefix="/close" />
+                <data android:scheme="wear" android:host="*" android:pathPrefix="/code" />
             </intent-filter>
         </service>
     </application>

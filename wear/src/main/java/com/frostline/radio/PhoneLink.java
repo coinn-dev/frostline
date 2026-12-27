@@ -135,6 +135,20 @@ final class PhoneLink {
         } catch (RuntimeException ignored) { }
     }
 
+    // ------------------------------------------------------------ group code
+
+    /** The code set on the phone, so nobody has to type 16 digits on a watch. Blocking: making the key is slow on purpose. */
+    static void saveCode(Context c, DataMap m) {
+        long ts = m.getLong("ts");
+        String code = m.getString("code", "");
+        try { Wearable.getDataClient(c).deleteDataItems(android.net.Uri.parse("wear://*/code")); } catch (RuntimeException ignored) { }      // don't leave it in the sync store
+        if (ts <= Prefs.sp(c).getLong("codeTs", 0) || code.length() > 64) return;
+        Prefs.sp(c).edit().putLong("codeTs", ts).commit();
+        if (code.equals(Prefs.code(c))) return;
+        try { Prefs.setCode(c, code); } catch (java.security.GeneralSecurityException e) { return; }
+        new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> { RadioService s = RadioService.get(); if (s != null) s.regroup(); });
+    }
+
     // ------------------------------------------------------------ Zello
 
     /** The Zello login from the phone. The private key stays there: only a pass that expires is sent. */

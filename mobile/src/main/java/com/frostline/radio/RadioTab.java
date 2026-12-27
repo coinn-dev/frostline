@@ -152,7 +152,9 @@ final class RadioTab implements SensorEventListener {
     void settings(LinearLayout set) {
         SharedPreferences p = PhoneRadio.prefs(a);
         String code = p.getString("code", "");
-        a.item(set, "Group code", "The same on every phone and watch", code.isEmpty() ? "SET" : code, v -> askCode());
+        a.item(set, "Group code", code.isEmpty() ? "Not set. Anybody nearby with Frostline can listen and talk." : Code.weak(code) ? "Easy to guess. Tap to make a stronger one." : "Strong. The same on every phone and watch.", code.isEmpty() ? "SET" : Code.show(code), v -> askCode());
+        if (!code.isEmpty()) a.item(set, "Invite to the group", "Sends the code to a friend. Only give it to people who may hear you and see where you are.", "SEND", v -> a.startActivity(android.content.Intent.createChooser(
+                new android.content.Intent(android.content.Intent.ACTION_SEND).setType("text/plain").putExtra(android.content.Intent.EXTRA_TEXT, "Our Frostline group code: " + code + "\nIn the phone app: Setup, Group code. Channel " + PhoneRadio.channel(a) + "."), "Invite to the group")));
         a.item(set, "Channel", "Everyone needs the same one", String.format(Locale.US, "%02d", PhoneRadio.channel(a)), v -> {
             p.edit().putInt("channel", PhoneRadio.channel(a) % 16 + 1).apply();
             again();
@@ -253,7 +255,7 @@ final class RadioTab implements SensorEventListener {
             note.setGravity(Gravity.CENTER_VERTICAL);
         }
         note.setText(s == null ? "Talk to Frostline watches and phones nearby. No signal needed."
-                : String.format(Locale.US, "Channel %02d", PhoneRadio.channel(a)) + (code.isEmpty() ? ", no group code yet. Set it in Setup" : ", code " + code)
+                : String.format(Locale.US, "Channel %02d", PhoneRadio.channel(a)) + (code.isEmpty() ? ", no code: anybody can listen. Set one in Setup" : ", code " + Code.show(code))
                 + (all.isEmpty() ? ". Friends need the same." : ""));
         Location me = s == null ? null : s.where();
         List<GridStage.Mark> marks = new ArrayList<>();
@@ -349,6 +351,11 @@ final class RadioTab implements SensorEventListener {
         }
         List<String> ask = new ArrayList<>();
         for (String p : needed()) if (a.checkSelfPermission(p) != PackageManager.PERMISSION_GRANTED) ask.add(p);
+        if (PhoneRadio.prefs(a).getString("code", "").isEmpty() && !PhoneRadio.prefs(a).getBoolean("openOk", false)) {
+            dialog("No group code yet").setMessage("Without one, anybody nearby with Frostline can listen, talk to you and see where you are.")
+                    .setPositiveButton("Set a code", (d, w) -> askCode()).setNegativeButton("Stay open", (d, w) -> { PhoneRadio.prefs(a).edit().putBoolean("openOk", true).apply(); turnOn(); }).show();
+            return;
+        }
         if (ask.isEmpty()) go(); else a.requestPermissions(ask.toArray(new String[0]), ASK_ON);
     }
 
@@ -385,21 +392,27 @@ final class RadioTab implements SensorEventListener {
 
     private void askCode() {
         SharedPreferences p = PhoneRadio.prefs(a);
+        String was = p.getString("code", "");
         EditText e = new EditText(a);
         e.setSingleLine();
         e.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
-        e.setText(p.getString("code", ""));
-        dialog("Group code").setMessage("Type the same code as on every watch. Leave it empty for none.").setView(e)
-                .setNegativeButton("Cancel", null).setPositiveButton("Save", (d, w) -> {
-                    String c = e.getText().toString().trim();
-                    if (c.equals(p.getString("code", ""))) return;
-                    new Thread(() -> {                           // making the key is slow on purpose
-                        try {
-                            p.edit().putString("code", c).putString("key", c.isEmpty() ? "" : Base64.encodeToString(Proto.groupKey(c), Base64.NO_WRAP)).remove("mailAfter").commit();
-                            a.runOnUiThread(this::again);
-                        } catch (java.security.GeneralSecurityException x) { a.runOnUiThread(() -> Toast.makeText(a, "Couldn't save the code", Toast.LENGTH_LONG).show()); }
-                    }, "key").start();
-                }).show();
+        e.setText(Code.show(was));
+        AlertDialog d = dialog("Group code").setMessage("Everyone needs the same code. A strong one keeps strangers from listening and seeing where you are. It goes to your own watch too.").setView(e)
+                .setNegativeButton("Cancel", null).setNeutralButton("Make a strong one", null).setPositiveButton("Save", null).show();
+        d.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> { e.setText(Code.show(Code.make())); e.setSelection(e.length()); });
+        d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            String c = Code.clean(e.getText().toString());
+            if (c.equals(was)) { d.dismiss(); return; }
+            if (!c.isEmpty() && c.length() < Code.MIN) { e.setError("At least " + Code.MIN); return; }
+            d.dismiss();
+            new Thread(() -> {                                   // making the key is slow on purpose
+                try {
+                    p.edit().putString("code", c).putString("key", c.isEmpty() ? "" : Base64.encodeToString(Proto.groupKey(c), Base64.NO_WRAP)).remove("mailAfter").commit();
+                    try { Store.pushCode(a, c); } catch (RuntimeException ignored) { }      // no watch
+                    a.runOnUiThread(() -> { again(); if (!c.isEmpty()) Toast.makeText(a, "Now send it to your friends: Invite to the group", Toast.LENGTH_LONG).show(); });
+                } catch (java.security.GeneralSecurityException x) { a.runOnUiThread(() -> Toast.makeText(a, "Couldn't save the code", Toast.LENGTH_LONG).show()); }
+            }, "key").start();
+        });
     }
 
     private AlertDialog.Builder dialog(String title) { return new AlertDialog.Builder(a).setTitle(title); }

@@ -466,7 +466,7 @@ public class PhoneActivity extends Activity {
         todo(card, name, "Add your name", "So friends see who is calling", v -> go(SETUP));
         todo(card, fresh, seen ? "Update your watch" : "Put Frostline on your watch", seen ? "Takes a minute or two" : "No watch? Skip this and use the Radio tab", v -> go(SETUP));
         todo(card, told, "Invite your friends", "Android and Galaxy Watch friends get this app, iPhone friends use Zello", v -> { Store.sp(this).edit().putBoolean("told", true).apply(); go(SETUP); });
-        TextView t = text("Last step: on every watch, open Menu, Group code, and type the same number.", 14, T2, REG);
+        TextView t = text("Last step: everyone needs the same group code. Set it in Setup and send it with Invite to the group. A code set there goes to your own watch by itself.", 14, T2, REG);
         t.setLineSpacing(0, 1.3f);
         t.setPadding(0, dp(14), 0, dp(12));
         card.addView(t);

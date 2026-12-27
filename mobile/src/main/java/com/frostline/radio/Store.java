@@ -87,6 +87,14 @@ final class Store {
     /** The widget and the notification follow my colours. */
     private static void looks(Context c) { HomeLogo.refresh(c); PhoneRadio r = PhoneRadio.on; if (r != null) r.recolour(); }
 
+    /** The group code goes to my own watch too. It is deleted from the sync store once it is there. */
+    static void pushCode(Context c, String code) {
+        PutDataMapRequest r = PutDataMapRequest.create("/code");
+        r.getDataMap().putString("code", code);
+        r.getDataMap().putLong("ts", System.currentTimeMillis());
+        Wearable.getDataClient(c).putDataItem(r.asPutDataRequest().setUrgent());
+    }
+
     /** When the lifts close, minutes since midnight, 0 for no warning. The same on phone and watch. */
     static void setClose(Context c, int min) {
         long ts = System.currentTimeMillis();

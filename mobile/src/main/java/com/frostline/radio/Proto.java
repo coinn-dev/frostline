@@ -3,7 +3,6 @@ package com.frostline.radio;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
-import java.security.SecureRandom;
 import java.util.UUID;
 import javax.crypto.Cipher;
 import javax.crypto.SecretKeyFactory;
@@ -40,16 +39,16 @@ final class Proto {
         return seal(INTRO, new byte[0], ByteBuffer.allocate(9 + n.length).putInt(id).putInt(colour).put((byte) sport).put(n).array(), key);
     }
 
-    private static final SecureRandom RANDOM = new SecureRandom();
-
     private static byte[] seal(int type, byte[] head, byte[] data, byte[] key) {
         if (key == null) return ByteBuffer.allocate(1 + head.length + data.length).put((byte) type).put(head).put(data).array();
         try {
-            long nonce = RANDOM.nextLong();
+            long nonce = Fresh.number();                     // used once, and says when
             byte[] text = cipher(Cipher.ENCRYPT_MODE, type, head, nonce, key).doFinal(data);
             return ByteBuffer.allocate(9 + head.length + text.length).put((byte) (type | LOCKED)).put(head).putLong(nonce).put(text).array();
         } catch (GeneralSecurityException e) { throw new IllegalStateException(e); }
     }
+
+    static long number(byte[] p) { return ByteBuffer.wrap(p).getLong((p[0] & 255 & ~LOCKED) == INTRO ? 1 : HEADER); }
 
     /** The data inside, or null if it isn't for this group or was changed. */
     static byte[] open(byte[] p, byte[] key) {

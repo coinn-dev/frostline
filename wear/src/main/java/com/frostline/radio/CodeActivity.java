@@ -12,7 +12,7 @@ import android.widget.Toast;
 
 /** A keypad for the group code. Everyone types the same digits once. */
 public class CodeActivity extends Activity {
-    static final int MIN = 6, MAX = 10;
+    static final int MIN = Code.MIN, MAX = Code.MOST;
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
@@ -28,7 +28,7 @@ public class CodeActivity extends Activity {
             try { Prefs.setCode(getApplicationContext(), code); } catch (java.security.GeneralSecurityException e) { ok = false; }
             final boolean done = ok;
             runOnUiThread(() -> {
-                Toast.makeText(this, !done ? "Couldn't save the code" : code.isEmpty() ? "Open to everyone on this channel" : "Only riders with this code now", Toast.LENGTH_LONG).show();
+                Toast.makeText(this, !done ? "Couldn't save the code" : code.isEmpty() ? "No code: anybody nearby can listen" : "Only riders with this code now", Toast.LENGTH_LONG).show();
                 RadioService s = RadioService.get();
                 if (done && s != null) s.regroup();
                 finish();
@@ -58,8 +58,8 @@ public class CodeActivity extends Activity {
         @Override protected void onDraw(Canvas c) {
             float cx = getWidth() / 2f, cy = getHeight() / 2f, R = Math.min(cx, cy);
             c.drawColor(Ui.BG);
-            Ui.text(c, p, busy ? "SAVING" : text.isEmpty() ? "GROUP CODE" : text, cx, cy - R * 0.72f, R * (text.isEmpty() || busy ? 0.15f : 0.20f), text.isEmpty() ? Ui.T2 : Ui.T1, text.isEmpty() || busy ? Ui.KEY : Ui.MONO_B, R * 1.0f);
-            Ui.text(c, p, busy ? "" : text.isEmpty() ? "6 to 10 digits, or OK for none" : okOn() ? "Same on every watch" : (MIN - text.length()) + " more", cx, cy - R * 0.55f, R * 0.08f, Ui.T2, Ui.MED, R * 1.2f);
+            Ui.text(c, p, busy ? "SAVING" : text.isEmpty() ? "GROUP CODE" : Code.show(text), cx, cy - R * 0.72f, R * (text.isEmpty() || busy ? 0.15f : 0.20f), text.isEmpty() ? Ui.T2 : Ui.T1, text.isEmpty() || busy ? Ui.KEY : Ui.MONO_B, R * 1.0f);
+            Ui.text(c, p, busy ? "" : text.isEmpty() ? "6 to 16 digits, or OK for none" : okOn() ? Code.weak(text) ? "Easy to guess. 12 or more is better" : "Same on every watch" : (MIN - text.length()) + " more", cx, cy - R * 0.55f, R * 0.08f, Ui.T2, Ui.MED, R * 1.2f);
             for (int i = 0; i < 12; i++) {
                 float[] r = cell(i);
                 boolean ok = i == 11, dim = busy || (ok && !okOn());

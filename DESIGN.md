@@ -149,3 +149,11 @@ real topography behind. Buttons, rows and panels are the same rounded cap (`Key`
 - Watch: in the menu, on a tile (`FrostTile`) and on the watch face (`FaceShortcut`, small picture, icon or number of friends in range). `Faces` decides what they show and asks for an update only when that changed, at most every 15 s, at once when the radio goes on or off. The tile is one picture drawn by the app itself, so it looks like the app.
 - Phone: under the title on Radio, in the radio's notification, and as a widget cut to the shape of the phone's own icons (`HomeLogo`).
 - The app icon itself can't follow: Android only allows swapping between icons built in, and launchers may drop or move the icon when that happens. It has fixed colours, orange and ice blue.
+
+## Harder to attack (4.19)
+- `Fresh`: the once-only number in every sealed packet now holds a mark, the sender's time and a counter. Receivers compare it with the newest one from the same friend: calls and greetings may be 2 minutes behind, messages 3 h 15 min (the mailbox keeps them for 3 h). Remembered while the app is off. Clocks are never trusted by themselves. Versions before 4.19 don't look inside and are let through until they first send a time. An intro is made anew for every link.
+- `Code`: group codes up to 16 digits on the watch, made by the phone, sent to the owner's own watch over the data layer (and deleted there) and to friends with Invite. Codes under about 40 bits, and simple patterns, are called easy to guess. The salt and the number of rounds stay as they are, because changing either would split groups with older versions: length is what counts.
+- A group without a code says so when the radio is first turned on, on the Radio tab and in the watch's menu.
+- The watch hangs up on a link that hasn't said who it is within 15 s, as the phone did already.
+- The signing password is no longer in the project: builds read FROSTPASS from the environment.
+- Not solved: a packet of ours shows a fixed device number and the time, so a stranger with a receiver can tell that the same device is about. Everybody with the code can pretend to be anybody else in the group. Bluetooth can be jammed.

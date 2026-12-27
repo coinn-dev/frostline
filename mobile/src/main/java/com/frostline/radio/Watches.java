@@ -108,7 +108,9 @@ final class Watches {
     private final Map<Integer, Long> avoid = new HashMap<>();
     private BluetoothServerSocket door;
     private BluetoothLeAdvertiser advertiser;
-    private byte[] intro, key;
+    private java.util.function.Supplier<byte[]> intro;       // made anew for every link: it says when
+    private byte[] key;
+    Fresh fresh;
     private byte channel;
     private final Wake wake;
     private long aloneSince;
@@ -121,7 +123,7 @@ final class Watches {
 
     int count() { int n = 0; for (Peer p : peers) if (p.introduced) n++; return n; }
 
-    void start(int channelNumber, byte[] key, byte[] intro) {
+    void start(int channelNumber, byte[] key, java.util.function.Supplier<byte[]> intro) {
         stop();
         this.key = key; this.intro = intro;
         channel = Proto.channelByte(channelNumber, key);
@@ -290,7 +292,7 @@ final class Watches {
         if (longWay) p.far.born();
         if (!running || peers.size() >= MAX) { p.close(); return; }
         peers.add(p);
-        p.queue(intro, false);
+        p.queue(intro.get(), false);
         new Thread(p::write, "out").start();
         new Thread(p::read, "in").start();
         if (iCalled) try { p.gatt = s.getRemoteDevice().connectGatt(ctx, false, new BluetoothGattCallback() {
@@ -316,7 +318,7 @@ final class Watches {
         byte[] d = Proto.open(packet, key);
         if (d == null || d.length < 9) { if (p.id != 0) avoid.put(p.id, now() + 300_000); p.close(); return; } // another group
         int id = ByteBuffer.wrap(d).getInt();
-        if (id == me || id == 0) { p.close(); return; }
+        if (id == me || id == 0 || key != null && fresh != null && !fresh.ok(id, true, Proto.number(packet))) { p.close(); return; }      // me, or a recording of a friend
         p.id = id;
         p.colour = d[7] & 255;                             // the last byte of a 4-byte number
         p.name = Proto.text(d, 9);

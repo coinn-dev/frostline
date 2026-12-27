@@ -17,6 +17,7 @@ final class Core {
     private byte[] key;
     private int number;
     boolean relay = true;
+    Fresh fresh;                                             // null: take recordings for real
 
     Core(int me, byte[] key, Receiver r) { this.me = me; this.key = key; receiver = r; number = new Random().nextInt(65_536); }
 
@@ -44,6 +45,7 @@ final class Core {
         if (sender == me || sender == 0 || left < 1 || left > Proto.HOPS || seen.containsKey(id(sender, n))) return;
         byte[] data = Proto.open(p, key);     // checked before remembering, so a forged packet can't block a real one
         if (data == null) return;
+        if (key != null && fresh != null && !fresh.ok(sender, type <= Proto.TALK_END || type == Proto.STOP_TALKING || type == Proto.NOTE && VoicePack.isVoice(data, 0, data.length), Proto.number(p))) return;
         seen.put(id(sender, n), true);
         if (relay && left > 1 && to != me) {
             byte[] copy = p.clone();

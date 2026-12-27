@@ -9,8 +9,8 @@ android {
         applicationId 'com.frostline.radio'
         minSdk 29
         targetSdk 35
-        versionCode 69
-        versionName '4.18'
+        versionCode 70
+        versionName '4.19'
     }
     // what the bundled watch app is, so the phone knows when the watch is behind
     def wearGradle = file("${rootDir}/wear/build.gradle").text
@@ -21,19 +21,19 @@ android {
     def ks = rootProject.file('frostline.keystore')
     signingConfigs {
         frost {
-            if (ks.exists()) {
+            if (ks.exists() && System.getenv('FROSTPASS')) {
                 storeFile ks
-                storePassword 'frostline'; keyAlias 'frostline'; keyPassword 'frostline'
+                storePassword System.getenv('FROSTPASS'); keyAlias 'frostline'; keyPassword System.getenv('FROSTPASS')      // the password is never written down here
             }
         }
     }
     buildTypes {
-        debug { if (ks.exists()) signingConfig signingConfigs.frost }
+        debug { if (ks.exists() && System.getenv('FROSTPASS')) signingConfig signingConfigs.frost }
         release {
             minifyEnabled true
             shrinkResources true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt')
-            signingConfig ks.exists() ? signingConfigs.frost : signingConfigs.debug
+            signingConfig ks.exists() && System.getenv('FROSTPASS') ? signingConfigs.frost : signingConfigs.debug
         }
     }
     sourceSets { main { assets.srcDirs += [wearApkDir] } }
