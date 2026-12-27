@@ -41,6 +41,11 @@ public class MessagesActivity extends Activity {
         java.util.List<Group.Line> lines = s.group.lines();
         for (Group.Line l : lines.subList(0, Math.min(2, lines.size())))
             list.addView(WearList.panel(this, l.text, (l.who.isEmpty() ? "" : l.who + ", ") + android.text.format.DateFormat.getTimeFormat(this).format(new java.util.Date(l.at))));
+        CatchUp.Missed miss = s.group.catchUp.next(android.os.SystemClock.elapsedRealtime());
+        if (miss != null) list.addView(WearList.button(this, miss.played ? "Play missed call again" : s.group.catchUp.unheard() > 1 ? "Play missed calls, " + s.group.catchUp.unheard() : "Play missed call", !miss.played, () -> {
+            if (!s.playMissed()) Toast.makeText(this, "Somebody is talking", Toast.LENGTH_SHORT).show();
+            else list.postDelayed(this::build, miss.seconds * 1000L + 1_500);
+        }));
         if (s.replay.any()) list.addView(WearList.row(this, "Play last call", s.replay::what, () -> {
             if (!s.playAgain()) Toast.makeText(this, "Somebody is talking", Toast.LENGTH_SHORT).show();
         }, 0));

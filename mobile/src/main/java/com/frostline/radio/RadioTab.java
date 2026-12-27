@@ -44,7 +44,7 @@ final class RadioTab implements SensorEventListener {
     private LinearLayout friends, talkLines;
     private GridStage stage;
     private View talk;
-    private TextView big, small, title, note, log, regroup, target, again;
+    private TextView big, small, title, note, log, regroup, target, again, missed;
     private String drawn = "", face = "";
     private boolean holding, on;
 
@@ -98,6 +98,7 @@ final class RadioTab implements SensorEventListener {
             side.setClipToPadding(false);
             side.setPadding(a.dp(16), a.dp(10), a.dp(8), 0);
             LinearLayout row = new LinearLayout(a);
+            row.addView(missed = chip("Play missed call", true, v -> { if (PhoneRadio.on != null) PhoneRadio.on.playMissed(); }));
             row.addView(regroup = chip("Meet here", true, v -> { PhoneRadio r = PhoneRadio.on; if (r != null) if (r.meeting()) r.endRegroup(); else r.regroup(); }));
             row.addView(again = chip("Play last call", false, v -> { if (PhoneRadio.on != null) PhoneRadio.on.playAgain(); }));
             for (int which : QUICK) row.addView(chip(Note.QUICK_TEXT[which], false, v -> {
@@ -163,6 +164,7 @@ final class RadioTab implements SensorEventListener {
             p.edit().putInt("dataLimit", (PhoneRadio.data(a) + 1) % LIMITS.length).apply();       // the radio reads it by itself within 15 s
             a.build();
         });
+        a.item(set, "Catch-up calls", "Friends who missed your call get it once they're back in Bluetooth range, and you get theirs. Works with everyone who has this on.", PhoneRadio.flag(a, "catchUp") ? "ON" : "OFF", v -> flip("catchUp"));
         a.item(set, "Range booster", "For a spare phone. Leave it plugged in, high up with a clear view. It passes everyone's calls on, plays nothing and shares no position. Keep this off on the phone you carry.", PhoneRadio.booster(a) ? "ON" : "OFF", v -> {
             p.edit().putBoolean("booster", !PhoneRadio.booster(a)).apply();
             again();
@@ -228,7 +230,7 @@ final class RadioTab implements SensorEventListener {
         if (s != null && s.talkingTo() != 0) for (PhoneRadio.Friend f : all) if (f.id == s.talkingTo()) only = f.name;
 
         String main = s == null ? "TURN ON" : mode == 1 ? "ON AIR" : mode == 2 ? "LISTEN" : "HOLD TO TALK";
-        String sub = s == null ? "Works without a watch" : mode == 2 ? s.status() : only.isEmpty() ? !s.heard() ? "Nobody in range right now" : "Everyone hears you" : "Only " + only + " hears you";
+        String sub = s == null ? "Works without a watch" : mode == 2 ? s.status() : only.isEmpty() ? !s.heard() ? s.later() ? "Out of range. They get it when they're back" : "Nobody in range right now" : "Everyone hears you" : "Only " + only + " hears you";
         if (!(main + sub).equals(face)) {
             face = main + sub;
             int fill = mode == 1 ? LIVE : mode == 2 ? Store.COLORS[Math.floorMod(s.talkerColour(), Store.COLORS.length)] : a.ACCENT, ink = Look.on(fill);
@@ -263,6 +265,9 @@ final class RadioTab implements SensorEventListener {
         }
         stage.set(s != null, mode == 1, marks);
         if (s == null) return;
+        CatchUp.Missed m0 = mode == 0 ? s.missed() : null;
+        missed.setVisibility(m0 == null ? View.GONE : View.VISIBLE);
+        if (m0 != null) { int n = s.catchUp.unheard(); missed.setText(m0.played ? "Play missed call again" : n > 1 ? "Play " + n + " missed calls" : "Play missed call, " + m0.seconds + " s"); }
         again.setVisibility(s.replay.any() && mode == 0 ? View.VISIBLE : View.GONE);
         regroup.setText(s.meeting() ? "Clear meeting point" : "Meet here");
         String l = String.join("\n", s.log());

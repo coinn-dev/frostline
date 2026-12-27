@@ -72,6 +72,7 @@ public final class PhoneRadio extends Service {
         nm.createNotificationChannel(new NotificationChannel("help", "Help calls", NotificationManager.IMPORTANCE_HIGH));
         if (!foreground()) { stopSelf(); return START_NOT_STICKY; }
         prefs(this).edit().putBoolean("on", true).apply();
+        if (on != null && in != null && "missed".equals(in.getAction())) { playMissed(); return START_STICKY; }
         if (on == null) begin(); else if (in != null && "again".equals(in.getAction())) h.post(this::restart);
         return START_STICKY;
     }
@@ -135,6 +136,8 @@ public final class PhoneRadio extends Service {
         synchronized (friends) { friends.clear(); }
         watch = new FriendWatch();
         small.clear();
+        catchUp.clear();
+        catchUp.enable(!booster(this) && flag(this, "catchUp"));
         mail.group(key, me);
         core.add(netLink);
         if (wifiOn) core.add(wifiLink);
@@ -248,6 +251,8 @@ public final class PhoneRadio extends Service {
             f.heard = now(); f.internet = false; f.colour = p.colour;
             linkedAt = now();
             watch.linked(f.id, f.name, now());
+            catchUp.back(f.id, now());
+            wake.later(catching, 1_600);
             buzz(60);
             sayHello(Note.ANSWER_ME);
             if (here != null && !booster && flag(PhoneRadio.this, "share")) sendPosition(here);
@@ -325,6 +330,8 @@ public final class PhoneRadio extends Service {
                     if (talker == id) play(d, raw, true);
                     break;
                 }
+                if (CatchUp.is(d, 0, d.length)) { if (to == me && !booster) { if (fetch == null) { fetch = getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Frostline:catchup"); fetch.setReferenceCounted(false); } fetch.acquire(3_000); }
+                    if (to == me && !booster && catchUp.received(id, d, 0, d.length, now())) catchTick(); break; }
                 noted(f, Note.fromBytes(d, 0, d.length), viaNet, raw); break;
             case Proto.STOP_TALKING: if (mic != null) mic.finish(); break;
             default:
@@ -369,6 +376,7 @@ public final class PhoneRadio extends Service {
             case Note.HELLO:
                 small.heard(f.id, n.value, now());
                 watch.helper(f.id, (n.value & Note.BOOSTER) != 0);
+                if (!viaNet) { catchUp.hello(f.id, n.value, now()); wake.later(catching, 1_600); }
                 f.opus = (n.value & Note.CAN_OPUS) != 0;
                 if ((n.value & Note.RADIO_LEAVING) != 0) { watch.left(f.id); synchronized (friends) { friends.remove(f.id); } }
                 else if ((n.value & Note.ANSWER_ME) != 0) h.postDelayed(() -> sayHello(0), new Random().nextInt(1_500));
@@ -399,6 +407,44 @@ public final class PhoneRadio extends Service {
         if (visible) buzz(150); else alert("friends", id, who, what);
     }
 
+    // ---- calls somebody missed
+    final CatchUp catchUp = new CatchUp(new CatchUp.Host() {
+        @Override public void send(int to, byte[] b) { core.send(Proto.NOTE, to, b); }
+        @Override public boolean near(int id) { return watch.reachable(id); }
+        @Override public boolean quiet() { return mic == null && talker == 0; }
+        @Override public void got(CatchUp.Missed m) {
+            String who = friend(m.from, null).name;
+            note(who + ": missed call, " + m.seconds + " s", false);
+            if (visible) buzz(150);
+            else getSystemService(NotificationManager.class).notify(MISSED, new Notification.Builder(PhoneRadio.this, "friends").setSmallIcon(R.drawable.ic_stat_radio)
+                    .setContentTitle("Missed call from " + who).setContentText(m.seconds + " s").setContentIntent(open()).setAutoCancel(true)
+                    .addAction(new Notification.Action.Builder(null, "Play", PendingIntent.getService(PhoneRadio.this, 2, new Intent(PhoneRadio.this, PhoneRadio.class).setAction("missed"), PendingIntent.FLAG_IMMUTABLE)).build()).build());
+            show();
+        }
+        @Override public void delivered(int id) { note(friend(id, null).name + " has the call they missed", true); show(); }
+    });
+    private PowerManager.WakeLock fetch;                     // awake until a moment after the last piece
+    private static final int MISSED = 9_001;
+    private final Runnable catching = this::catchTick;
+    private void catchTick() { long ms = catchUp.tick(now()); if (ms >= 0) wake.later(catching, ms); }
+
+    /** The oldest missed call not heard yet, from any thread. */
+    void playMissed() {
+        h.post(() -> {
+            CatchUp.Missed m = catchUp.next(now());
+            if (mic != null || talker != 0 || m == null) return;
+            getSystemService(NotificationManager.class).cancel(MISSED);
+            awake.acquire(m.seconds * 1000L + 10_000);
+            AudioManager am = getSystemService(AudioManager.class);
+            am.requestAudioFocus(focus);
+            replay.stop();
+            catchUp.playing(m);
+            speaker.hush();
+            speaker.begin(listen = new Listen(1), 0, false, () -> h.post(() -> { if (talker == 0) am.abandonAudioFocusRequest(focus); }));
+            m.sound.play(speaker, listen, () -> h.post(() -> { catchUp.played(m, now()); show(); }));
+        });
+    }
+
     // ---- talking
     private void listen(Friend f, boolean onlyMe) {
         if (mic != null || talker == f.id) return;
@@ -408,6 +454,7 @@ public final class PhoneRadio extends Service {
         awake.acquire(150_000);
         ear.begin();
         replay.begin(f.name);
+        catchUp.stop();
         lastVoice = -1;
         h.postDelayed(silence, 500);
         if (booster) return;                                // passed on, but not played: it sits in a room with other people
@@ -425,6 +472,7 @@ public final class PhoneRadio extends Service {
         voiceAt = now();
         if (lastVoice >= 0 && (short) (s - lastVoice) <= 0) return;      // a late copy that came the long way round
         lastVoice = s;
+        catchUp.heardLive(talker, s);
         int n = ear.unpack(d, 0, d.length, note);
         if (note) { friend(talker, null).opus = true; if (listen != null) listen.clean = true; }
         if (n > 0) { if (!booster) speaker.add(ear.pcm, n); replay.add(d, 0, d.length, note, n); }
@@ -437,6 +485,7 @@ public final class PhoneRadio extends Service {
             awake.acquire(40_000);
             AudioManager am = getSystemService(AudioManager.class);
             am.requestAudioFocus(focus);
+            catchUp.stop();
             speaker.hush();
             speaker.begin(listen = new Listen(1), 0, false, () -> h.post(() -> { if (talker == 0) am.abandonAudioFocusRequest(focus); }));
             replay.play(speaker, listen);
@@ -475,18 +524,22 @@ public final class PhoneRadio extends Service {
             if (!start) { if (mic != null) mic.finish(); return; }
             if (mic != null) return;
             replay.stop();
+            catchUp.stop();
             if (talker != 0) { note("Wait for " + friend(talker, null).name + " to finish", true); show(); return; }
-            if ((watches == null || watches.count() == 0) && !mail.canTalk()) { note("Nobody in range to hear you", true); show(); return; }
+            boolean later = (watches == null || watches.count() == 0) && !mail.canTalk();
+            if (later && !catchUp.canLeave(now())) { note("Nobody in range to hear you", true); show(); return; }
+            if (later && watches != null) watches.searchHard();
             if (watches != null) watches.talking(true);
             byte[] n = Proto.cut(name(), 48);
             int to = talkTo;
             core.send(Proto.TALK, to, ByteBuffer.allocate(2 + n.length).put((byte) Store.color(this)).put((byte) Store.sport(this)).put(n).array());
+            catchUp.begin(to, now());
             awake.acquire(150_000);
             buzz(30);
             mic = new PhoneMic(everyoneHasOpus(to), () -> small.needed(now()), new PhoneMic.Sender() {
-                @Override public void voice(int type, byte[] p) { h.post(() -> core.send(type, to, p)); }
+                @Override public void voice(int type, byte[] p) { h.post(() -> { byte[] q = core.send(type, to, p); catchUp.add((q[5] & 255) << 8 | q[6] & 255, type == Proto.NOTE, p, p.length); }); }
                 @Override public void stopped(String why) {
-                    h.post(() -> { core.send(Proto.TALK_END, to, new byte[0]); mic = null; h.removeCallbacks(calm); h.postDelayed(calm, 5_000); awake.release(); if (why != null) note(why, true); show(); });
+                    h.post(() -> { core.send(Proto.TALK_END, to, new byte[0]); mic = null; catchUp.end(now()); wake.later(catching, 1_050); if (later) note("Nobody in range. They get it when they're back", true); h.removeCallbacks(calm); h.postDelayed(calm, 5_000); awake.release(); if (why != null) note(why, true); show(); });
                 }
             });
             mic.start();
@@ -583,7 +636,7 @@ public final class PhoneRadio extends Service {
     }
 
     private void sayHello(int flags) {
-        core.send(Proto.NOTE, 0, Note.hello(newId(), flags | (VoiceLib.OK ? Note.CAN_OPUS | small.flags() : 0) | (booster ? Note.BOOSTER : 0)).toBytes());
+        core.send(Proto.NOTE, 0, Note.hello(newId(), flags | (VoiceLib.OK ? Note.CAN_OPUS | small.flags() | catchUp.flags() : 0) | (booster ? Note.BOOSTER : 0)).toBytes());
         lastSent = now();
     }
 
@@ -675,6 +728,9 @@ public final class PhoneRadio extends Service {
     long dataUsed() { return mail == null ? 0 : mail.usedToday(); }
     /** Would anybody hear me now? */
     boolean heard() { return watches != null && watches.count() > 0 || mail != null && mail.canTalk(); }
+    /** Nobody hears me now, but friends who were here get it later. */
+    boolean later() { return !heard() && catchUp.canLeave(now()); }
+    CatchUp.Missed missed() { return catchUp.next(now()); }
     Location where() { return here; }
     int talking() { return talker; }
     Note meetPoint() { return meet.active(now()); }

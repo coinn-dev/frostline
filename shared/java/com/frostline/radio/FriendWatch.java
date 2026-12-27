@@ -60,6 +60,9 @@ public final class FriendWatch {
     /** Heard over Bluetooth, directly or through somebody, and not lost since. */
     public synchronized boolean near(int id) { Rider r = friends.get(id); return r != null && r.heard >= 0 && !r.out && r.dropped < 0 && r.failing < 0; }
 
+    /** Could a message reach them over Bluetooth? A stuck call a moment ago doesn't count against it. */
+    public synchronized boolean reachable(int id) { Rider r = friends.get(id); return r != null && r.heard >= 0 && !r.out && r.dropped < 0; }
+
     /** Nothing has got through for half a second in the middle of a call: from now on it goes the other ways as well. */
     public synchronized void stuck(int id, long now) { rider(id).failing = now; }
     /** Has a link just dropped, or is one stuck? True long before anybody is told, so that the other ways are ready. */

@@ -39,6 +39,30 @@ final class Group {
         mail = new Mail(s, h, Prefs.sp(s), this::seen, s::fromMail, s::fromLive, id -> watch.near(id), s::changed);
     }
 
+    // ---- calls somebody missed
+
+    final CatchUp catchUp = new CatchUp(new CatchUp.Host() {
+        @Override public void send(int to, byte[] b) { s().sendBody(to, b); }
+        @Override public boolean near(int id) { return watch.reachable(id); }
+        @Override public boolean quiet() { return s().quietNow(); }
+        @Override public void got(CatchUp.Missed m) {
+            String who = name(m.from);
+            add(who, "Missed call, " + m.seconds + " s");
+            s().tellMissed("Missed call from " + who, m.seconds + " s. Tap to hear it");
+            s().buzz(200);
+            s().changed();
+        }
+        @Override public void delivered(int id) { add("", name(id) + " has the call they missed"); s().changed(); }
+    });
+    private RadioService s() { return s; }
+    private final Runnable catching = this::catchTick;
+    private void catchTick() { long ms = catchUp.tick(now()); if (ms >= 0) s.later(catching, ms); }
+    void catchSoon() { h.post(() -> s.later(catching, 1_050)); }
+    /** Main thread. */
+    void caught(int from, byte[] d) { s.busyFetching(); if (catchUp.received(from, d, 0, d.length, now())) catchTick(); }
+    /** The setting was changed. */
+    void catchSetting() { catchUp.enable(Prefs.get(s, Prefs.CATCH_UP) == 1); if (s.linkedAny()) hello(0); }
+
     // ---- life
 
     void start() { startedAt = now(); reset(); tick.run(); }
@@ -49,6 +73,8 @@ final class Group {
         able.clear();
         opus.clear();
         small.clear();
+        catchUp.clear();
+        catchUp.enable(Prefs.get(s, Prefs.CATCH_UP) == 1);
         String k = Prefs.sp(s).getString("groupKey", "");
         mail.group(k.isEmpty() ? null : Base64.decode(k, Base64.NO_WRAP), s.id());
     }
@@ -95,7 +121,7 @@ final class Group {
     boolean smallVoice() { return small.needed(now()); }
     void extreme(boolean any) { if (small.mine(any) && s.linkedAny()) hello(0); }
 
-    private void hello(int flags) { s.sendNote(Note.hello(id(), flags | (VoiceLib.OK ? Note.CAN_OPUS | small.flags() : 0)), 0); lastSaid = now(); }
+    private void hello(int flags) { s.sendNote(Note.hello(id(), flags | (VoiceLib.OK ? Note.CAN_OPUS | small.flags() | catchUp.flags() : 0)), 0); lastSaid = now(); }
 
     // ---- who is where
 
@@ -104,6 +130,8 @@ final class Group {
     void linked(int id, String name) {
         linkedAt = now();
         watch.linked(id, name, now());
+        catchUp.back(id, now());
+        catchSoon();
         hello(Note.ANSWER_ME);
         if (now() - dayAt > 60_000) shareDay(true);
         check();
@@ -228,6 +256,7 @@ final class Group {
             case Note.HELLO:
                 small.heard(from, n.value, now());
                 watch.helper(from, (n.value & Note.BOOSTER) != 0);
+                if (!internet) { catchUp.hello(from, n.value, now()); catchSoon(); }
                 if ((n.value & Note.CAN_OPUS) != 0) opus.add(from); else opus.remove(from);
                 if ((n.value & Note.RADIO_LEAVING) != 0) watch.left(from);
                 else if ((n.value & Note.ANSWER_ME) != 0 && !internet) h.postDelayed(() -> { if (s.linkedAny()) hello(0); }, new Random().nextInt(1_500));

@@ -133,3 +133,10 @@ real topography behind. Buttons, rows and panels are the same rounded cap (`Key`
 ## Gravity switch (4.151)
 - Off: a straight grid everywhere, no colours in the lines, and the phone's grid stops animating during calls. One switch on each device: phone Setup > App colours, watch Menu > Colours (only with the Grid pattern).
 - `AppUpdate.newer` reads a version like 4.151 as 4.15.1, so 4.16 counts as newer.
+
+## Catch-up calls (4.16)
+- `CatchUp`: the talker keeps each call in memory for two hours and offers it to every friend who should have heard it. Whoever heard nearly all of it says so. Anybody else fetches it four 440-byte pieces at a time, resumes where it stopped, and gives way to live calls.
+- With nobody in range the talk key still works if a friend with 4.16 was here in the last two hours: it is kept for them.
+- Packets are type 9 with format 2 and a second byte that older versions take for a hello, so they relay it, ignore it, and never put it in the internet mailbox. Bluetooth, and the phones' Wi-Fi link while that is up; never mobile data.
+- One switch per device, on by default. Off: nothing is kept or fetched, and the hello says so. Boosters take no part.
+- `Replay` now queues 0.9 s. It used to stop at 0.4 s, but after a choppy call the speaker waits for up to 0.7 s, so playback could hang.

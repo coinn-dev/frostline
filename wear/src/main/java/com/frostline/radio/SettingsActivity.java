@@ -80,6 +80,8 @@ public class SettingsActivity extends Activity {
             list.addView(help);
             list.addView(WearList.button(c, "Messages", false, () -> startActivity(new Intent(c, MessagesActivity.class))));
             RadioService now = RadioService.get();
+            CatchUp.Missed miss = now == null ? null : now.group.catchUp.next(android.os.SystemClock.elapsedRealtime());
+            if (miss != null && !miss.played) list.addView(WearList.button(c, "Play missed call", true, () -> { if (!now.playMissed()) Toast.makeText(c, "Somebody is talking", Toast.LENGTH_SHORT).show(); }));
             if (now != null && now.replay.any()) list.addView(WearList.button(c, "Play last call", false, () -> { if (!now.playAgain()) Toast.makeText(c, "Somebody is talking", Toast.LENGTH_SHORT).show(); }));
             list.addView(WearList.button(c, "Directions", false, () -> startActivity(new Intent(c, DirectionsActivity.class))));
             list.addView(WearList.button(c, "Find a friend", false, () -> startActivity(new Intent(c, TalkToActivity.class).putExtra(TalkToActivity.EXTRA_FIND, true))));
@@ -150,6 +152,12 @@ public class SettingsActivity extends Activity {
                 boolean ok = s != null && s.testVoice();
                 Toast.makeText(c, ok ? "Talk for 4 seconds, then listen" : "Open the radio first, and wait until nobody is talking", Toast.LENGTH_LONG).show();
             }));
+            row("Catch-up calls", () -> Prefs.get(c, Prefs.CATCH_UP) == 1 ? "On" : "Off", () -> {
+                Prefs.put(c, Prefs.CATCH_UP, 1 - Prefs.get(c, Prefs.CATCH_UP));
+                RadioService s = RadioService.get();
+                if (s != null) s.group.catchSetting();
+            }, 0);
+            list.addView(WearList.note(c, "Friends who missed a call get it once they're back in range. Both sides need this on"));
             choice("Gloves", Prefs.GLOVE, new String[]{"Off", "On, stronger clicks"});
             list.addView(WearList.header(c, "Map and days"));
             choice("Friends see where I am", Prefs.SHARE_POS, new String[]{"Off", "While recording, or when they look"});

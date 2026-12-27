@@ -79,7 +79,7 @@ public class RadioFaceView extends View {
     }
 
     static boolean same(RadioService.Snapshot a, RadioService.Snapshot b) {
-        return a != null && a.channel == b.channel && a.state == b.state && a.standby == b.standby && a.coded == b.coded && (a.peers > 0) == (b.peers > 0) && a.zello == b.zello && a.tx == b.tx && a.rx == b.rx
+        return a != null && a.channel == b.channel && a.state == b.state && a.standby == b.standby && a.later == b.later && a.coded == b.coded && (a.peers > 0) == (b.peers > 0) && a.zello == b.zello && a.tx == b.tx && a.rx == b.rx
                 && a.rxColor == b.rxColor && a.rxId == b.rxId && a.rxPrivate == b.rxPrivate && a.tracking == b.tracking && a.replying == b.replying
                 && a.targeted == b.targeted && a.txStartAt == b.txStartAt && java.util.Objects.equals(a.rxName, b.rxName)
                 && java.util.Objects.equals(a.targetName, b.targetName) && java.util.Arrays.equals(a.people, b.people);
@@ -121,11 +121,11 @@ public class RadioFaceView extends View {
         float ky = cy + R * 0.005f;
         topEdge = ky - kh - R * 0.03f;
         bottomEdge = ky + kh + R * 0.11f;
-        if (s != null && s.peers > 0) arrange(s.rx ? s.rxId : 0);
+        if (s != null && (s.peers > 0 || s.later)) arrange(s.rx ? s.rxId : 0);
         android.graphics.Bitmap bd = Ui.backdrop(getWidth(), getHeight(), wells(), Prefs.saver(getContext()));
         if (bd != null) c.drawBitmap(bd, 0, 0, null); else c.drawColor(Ui.BG);
         long now = SystemClock.uptimeMillis();
-        boolean linked = s != null && s.peers > 0, tx = s != null && s.tx, rx = s != null && s.rx;
+        boolean later = s != null && s.later, linked = s != null && (s.peers > 0 || later), tx = s != null && s.tx, rx = s != null && s.rx;
 
         // ---- top: net and channel, then who the next press talks to
         p.setStyle(Paint.Style.FILL);                       // a cleared label, like the printed one on a cutting mat
@@ -133,12 +133,12 @@ public class RadioFaceView extends View {
         float ph = 0.56f, lw = linked && s.targeted ? 0.66f : 0.46f;
         c.drawRoundRect(cx - R * lw, cy - R * 1.1f, cx + R * lw, cy - R * ph, R * 0.05f, R * 0.05f, p);
         halo(c, clock() + (channel != 1 ? " · " + Ui.ch(channel) : "") + (s != null && s.zello == 2 ? " · ZELLO" : ""), cx + aside() * R, cy - R * 0.855f, R * 0.085f, Ui.T1, Ui.MONO_B, R * 0.92f);
-        String to = !linked ? s == null || s.state == RadioService.OFF ? "RADIO OFF" : s.standby ? "OUT OF RANGE" : "NO FRIENDS YET" : s.replying ? "↩ " + Ui.call(s.targetName) : "→ " + (s.targeted ? Ui.call(s.targetName) : "ALL");
+        String to = !linked ? s == null || s.state == RadioService.OFF ? "RADIO OFF" : s.standby ? "OUT OF RANGE" : "NO FRIENDS YET" : later ? "OUT OF RANGE" : s.replying ? "↩ " + Ui.call(s.targetName) : "→ " + (s.targeted ? Ui.call(s.targetName) : "ALL");
         float y2 = cy - R * 0.69f;
         float w = halo(c, to, cx, y2, R * 0.15f, keyDown == 3 || (linked && s.replying) ? Ui.ACCENT_TEXT : linked ? Ui.T1 : Ui.T2, Ui.MONO_B, R * 1.05f);
         if (linked) {
-            Ui.chevron(c, p, cx + w / 2 + R * 0.09f, y2 + R * 0.01f, R * 0.10f, Ui.T2, 0);
-            if (s.targeted) Ui.lock(c, p, cx - w / 2 - R * 0.08f, y2, R * 0.08f, Ui.T2);
+            if (!later) Ui.chevron(c, p, cx + w / 2 + R * 0.09f, y2 + R * 0.01f, R * 0.10f, Ui.T2, 0);
+            if (s.targeted && !later) Ui.lock(c, p, cx - w / 2 - R * 0.08f, y2, R * 0.08f, Ui.T2);
         }
 
         // ---- the talk key
@@ -166,9 +166,9 @@ public class RadioFaceView extends View {
             sub = fix(s.rxId);
         } else if (tx) {
             long secs = talked / 1000;
-            tag = "ON AIR";
+            tag = later ? "RECORDING" : "ON AIR";
             main = String.format(Locale.US, "%02d:%02d", secs / 60, secs % 60);
-            sub = "→ " + (s.targeted || s.replying ? Ui.call(s.targetName) : "ALL");
+            sub = later ? "Sent when they're back" : "→ " + (s.targeted || s.replying ? Ui.call(s.targetName) : "ALL");
             mono = true;
         } else if (!linked) {
             boolean off = s == null || s.state == RadioService.OFF;
@@ -177,7 +177,7 @@ public class RadioFaceView extends View {
             second = off ? "START" : null;
             if (!off) sub = s.standby ? "They join when close" : "Friends open Frostline too";
         } else {
-            tag = s.replying ? "REPLY" : s.targeted ? "PRIVATE" : "";
+            tag = later ? "SENDS LATER" : s.replying ? "REPLY" : s.targeted ? "PRIVATE" : "";
             main = label.toUpperCase(Locale.ROOT);
             int cut = main.lastIndexOf(' ');
             if (main.length() > 9 && cut > 0) { second = main.substring(cut + 1); main = main.substring(0, cut); }

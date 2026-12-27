@@ -106,7 +106,7 @@ public class RadioService extends Service implements Tracker.Sink {
         public int state, channel, peers, group, zello, rxColor, rxSport, rxId;
         public String status, rxName, targetName;
         public Person[] people = new Person[0];     // everyone heard lately, in a steady order
-        public boolean coded, standby, tx, rx, tracking, rxPrivate, replying, targeted;
+        public boolean later, coded, standby, tx, rx, tracking, rxPrivate, replying, targeted;
         public long txEndsAt, txStartAt;
     }
 
@@ -333,6 +333,7 @@ public class RadioService extends Service implements Tracker.Sink {
         stopLive();
         trail.stop();
         replay.stop();
+        group.catchUp.stop();
         bridge.apply(false);
         if (wasTracking) setTracking(false);
         dropAll();
@@ -1103,7 +1104,11 @@ public class RadioService extends Service implements Tracker.Sink {
         if (len > 0) System.arraycopy(body, 0, payload, MESH_HDR, len);
         if (type == T_START) voiceRadio(true); else if (type == T_END) voiceRadio(false);
         byte[] f = pack(type, payload, MESH_HDR);
-        sendAll(f, null, type == T_AUDIO || type == T_NOTE && VoicePack.isVoice(body, 0, len));
+        boolean mine = type == T_AUDIO || type == T_NOTE && VoicePack.isVoice(body, 0, len);
+        sendAll(f, null, mine);
+        if (type == T_START) group.catchUp.begin(target, SystemClock.elapsedRealtime());
+        else if (mine) group.catchUp.add(s, type == T_NOTE, body, len);
+        else if (type == T_END) { group.catchUp.end(SystemClock.elapsedRealtime()); group.catchSoon(); }
         if (type <= T_END || type == T_NOTE && VoicePack.isVoice(body, 0, len)) bridge.mesh(type, myId, s, target, body, 0, len);
         if (goesFar(type, body, 0, len)) group.say(unframe(f));
     }
@@ -1401,6 +1406,10 @@ public class RadioService extends Service implements Tracker.Sink {
                 break;
             case T_REPORT: {
                 if (VoicePack.isVoice(buf, bodyOff, bodyLen)) { onVoice(origin, s, forMe, buf, bodyOff, bodyLen, true); break; }
+                if (CatchUp.is(buf, bodyOff, bodyLen)) {
+                    if (forMe) { byte[] d = java.util.Arrays.copyOfRange(buf, bodyOff, len); main.post(() -> group.caught(origin, d)); }
+                    break;
+                }
                 Note note = Note.fromBytes(buf, bodyOff, bodyLen);
                 if (note != null) {
                     if (forMe) { boolean net = pcm == injectPcm;           // notes only ever come in this way from the internet
@@ -1457,6 +1466,7 @@ public class RadioService extends Service implements Tracker.Sink {
     private void beginRx(int origin, String name, int color, int sport, int s, boolean priv) {
         rxLock.acquire(150_000);
         replay.begin(name);
+        group.catchUp.stop();
         ear.begin();
         rxLastSeq = s;
         lastRxAt = SystemClock.uptimeMillis();
@@ -1507,11 +1517,45 @@ public class RadioService extends Service implements Tracker.Sink {
         return true;
     }
 
+    /** The oldest missed call not heard yet. @return false if somebody is talking or there is none */
+    boolean playMissed() {
+        CatchUp.Missed m = group.catchUp.next(SystemClock.elapsedRealtime());
+        if (rx || tx || m == null) return false;
+        rxLock.acquire(m.seconds * 1000L + 10_000);
+        int lvl = Prefs.get(this, Prefs.VOICE);
+        main.removeCallbacks(restoreVolume);
+        if (lvl > 0) raiseVolume();
+        replay.stop();
+        group.catchUp.playing(m);
+        speaker.hush();
+        Listen l = new Listen(lvl);
+        speaker.begin(listen = l, 0, Prefs.get(this, Prefs.SPEAKER) == 1, () -> main.post(() -> main.postDelayed(restoreVolume, 500)));
+        m.sound.play(speaker, l, () -> { group.catchUp.played(m, SystemClock.elapsedRealtime()); publish(); });
+        getSystemService(NotificationManager.class).cancel(15);
+        return true;
+    }
+
+    /** A call I missed has arrived. */
+    void tellMissed(String title, String text) { alert(15, title, text, false, new Intent(this, MessagesActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); }
+
+    private PowerManager.WakeLock fetch;
+    /** Pieces of a missed call are coming or going: stay awake until a moment after the last one. */
+    void busyFetching() {
+        if (fetch == null) { fetch = getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Frostline:catchup"); fetch.setReferenceCounted(false); }
+        fetch.acquire(3_000);
+    }
+
+    boolean quietNow() { return !tx && rxOrigin == 0; }
+
+    /** One private packet to a friend, not kept for the internet. */
+    void sendBody(int to, byte[] b) { try { io.execute(() -> originate(T_NOTE, b, b.length, to)); } catch (java.util.concurrent.RejectedExecutionException ignored) { } }
+
     /** A piece of somebody's voice, in either format. */
     private void onVoice(int origin, int s, boolean forMe, byte[] buf, int off, int len, boolean note) {
         if (!forMe || rxOrigin != origin) return;
         if ((short) (s - rxLastSeq) <= 0) return;           // late copy via a slower path: skip
         rxLastSeq = s;
+        group.catchUp.heardLive(origin, s);
         if (note) { group.speaksOpus(origin); Listen l = listen; if (l != null) l.clean = true; }
         lastRxAt = SystemClock.uptimeMillis();
         playAudio(buf, off, len, note);
@@ -1609,7 +1653,9 @@ public class RadioService extends Service implements Tracker.Sink {
 
     // ================================================================ transmit
 
-    public boolean isLinked() { return !peers.isEmpty() || bridge.online() || group.canTalkFar(); }
+    public boolean isLinked() { return !peers.isEmpty() || bridge.online() || group.canTalkFar() || later(); }
+    /** Nobody would hear me now, but friends who were here get it when they are back. */
+    private boolean later() { return running && peers.isEmpty() && group.catchUp.canLeave(SystemClock.elapsedRealtime()); }
 
     public boolean isTalking() { return tx; }
 
@@ -1636,7 +1682,9 @@ public class RadioService extends Service implements Tracker.Sink {
         }
         testing = false;
         replay.stop();
+        group.catchUp.stop();
         speaker.hush();
+        if (peers.isEmpty()) main.post(this::look);
         txTarget = talkTarget != 0 ? talkTarget : replying() ? replyTo : 0;
         replyUntil = 0;
         long max = Prefs.maxTalkMs(this);
@@ -1750,6 +1798,7 @@ public class RadioService extends Service implements Tracker.Sink {
         }
         testing = true;
         replay.stop();
+        group.catchUp.stop();
         speaker.hush();
         tape.clear();
         txStartAt = SystemClock.uptimeMillis();
@@ -2069,6 +2118,7 @@ public class RadioService extends Service implements Tracker.Sink {
             s.zello = !bridge.wanted() ? 0 : bridge.online() ? 2 : 1;
             boolean far = peers.isEmpty() && group.canTalkFar();
             s.peers = Math.max(peers.size(), s.zello == 2 || far ? 1 : 0);
+            s.later = s.peers == 0 && later();
             s.group = groupSize();
             s.status = peers.isEmpty() && s.zello == 2 ? "On Zello" : farStatus();
             s.coded = seal != null;
