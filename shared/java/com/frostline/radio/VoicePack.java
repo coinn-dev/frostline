@@ -7,14 +7,14 @@ package com.frostline.radio;
 final class VoicePack {
     static final int T_AUDIO = 2, T_NOTE = 9;
     private static final int HEAD = 3;
-    private static final int BITS = 32_000;
 
     /** Is this Note packet voice? */
     static boolean isVoice(byte[] b, int off, int len) { return len > HEAD && b[off] == 1 && b[off + 1] == Note.VOICE; }
 
     static final class Out {
         final int type;
-        private final long opus;
+        private long opus;
+        private int bits = SmallVoice.NORMAL;
         private final Rate down = Rate.down(2);
         private final Adpcm old = new Adpcm();
         private final short[] low = new short[320];
@@ -22,8 +22,18 @@ final class VoicePack {
         final byte[] packet = new byte[400];
 
         Out(boolean everyoneHasOpus) {
-            opus = everyoneHasOpus && VoiceLib.OK ? VoiceLib.encoderNew(BITS) : 0;
+            opus = everyoneHasOpus && VoiceLib.OK ? VoiceLib.encoderNew(bits) : 0;
             type = opus != 0 ? T_NOTE : T_AUDIO;
+        }
+        /** The furthest Bluetooth mode needs a smaller voice. Can change in the middle of a call; the listener notices nothing. */
+        void small(boolean small) {
+            int want = small ? SmallVoice.SMALL : SmallVoice.NORMAL;
+            if (opus == 0 || want == bits) return;
+            long n = VoiceLib.encoderNew(want);
+            if (n == 0) return;
+            VoiceLib.encoderFree(opus);
+            opus = n;
+            bits = want;
         }
         /** 640 samples at 16 kHz. @return bytes in packet, 0 if there is nothing to send */
         int pack(short[] pcm) {

@@ -292,11 +292,12 @@ final class Watches {
                     if (!peers.contains(p)) return;
                     listener.signal(p, rssi);
                     p.rhythm.signal(rssi);
-                    p.rhythm.set(g, talking, peers.size() <= 3);
-                    p.far.signal(g, rssi, LongRange.supported(adapter), false);   // a watch without it just keeps the normal mode
+                    p.far.signal(g, rssi, LongRange.supported(adapter), small.getAsBoolean());
+                    p.rhythm.set(g, talking, peers.size() <= 3, p.far.level() == LongRange.EXTREME);
+                    extremes();   // a watch without it just keeps the normal mode
                 });
             }
-            @Override public void onPhyUpdate(BluetoothGatt g, int tx, int rx, int status) { h.post(() -> p.far.changed(tx, status)); }
+            @Override public void onPhyUpdate(BluetoothGatt g, int tx, int rx, int status) { h.post(() -> { p.far.changed(tx, status); extremes(); }); }
         }, BluetoothDevice.TRANSPORT_LE); } catch (RuntimeException ignored) { }
         h.postDelayed(() -> { if (peers.contains(p) && !p.introduced) p.close(); }, 15_000);
         refresh();
@@ -327,6 +328,7 @@ final class Watches {
 
     private void drop(Peer p) {
         peers.remove(p);
+        extremes();
         if (p.gatt != null) try { p.gatt.close(); } catch (RuntimeException ignored) { }
         p.gatt = null;
         if (!p.introduced) return;
@@ -337,18 +339,22 @@ final class Watches {
     private int slips;
 
     /** A call to or from this friend is stuck. */
-    void stuck(Peer p) { if (!peers.contains(p)) return; p.far.stuck(p.gatt, LongRange.supported(adapter)); listener.stuck(p); }
+    void stuck(Peer p) { if (!peers.contains(p)) return; p.far.stuck(p.gatt, LongRange.supported(adapter), small.getAsBoolean()); extremes(); listener.stuck(p); }
     Peer linkTo(int id) { for (Peer p : peers) if (p.id == id && p.introduced) return p; return null; }
 
     /** Somebody I know is missing: call and listen in the long-range mode too. It costs more, so never otherwise. */
-    java.util.function.BooleanSupplier missing = () -> false;
+    java.util.function.BooleanSupplier missing = () -> false, small = () -> false;     // small: everybody can send the voice the furthest mode needs
+    java.util.function.Consumer<Boolean> extreme = x -> { };
+    private void extremes() { boolean any = false; for (Peer p : peers) any |= p.far.level() == LongRange.EXTREME; extreme.accept(any); }
+    /** A link is weak enough for long range: time to have another way ready. */
+    boolean anyLong() { for (Peer p : peers) if (p.far.level() != LongRange.NORMAL) return true; return false; }
     private boolean farAdv;
     private final android.bluetooth.le.AdvertisingSetCallback farCb = new android.bluetooth.le.AdvertisingSetCallback() { };
     private boolean seekFar() { return LongRange.supported(adapter) && missing.getAsBoolean(); }
 
     private boolean talking;
     /** Somebody talks: quick links. Otherwise calm ones, which is what saves the watches' batteries. */
-    void talking(boolean on) { talking = on; for (Peer p : peers) p.rhythm.set(p.gatt, on, peers.size() <= 3); }
+    void talking(boolean on) { talking = on; for (Peer p : peers) p.rhythm.set(p.gatt, on, peers.size() <= 3, p.far.level() == LongRange.EXTREME); }
 
     private final Runnable rssi = new Runnable() {
         @Override public void run() {

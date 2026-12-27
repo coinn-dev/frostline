@@ -958,7 +958,7 @@ public class RadioService extends Service implements Tracker.Sink {
     }
 
     /** Quick while somebody talks, calm when it is quiet and the signal is good. See LinkPace. */
-    private void hurry(boolean on) { for (Peer p : peers) p.rhythm.set(p.pace, on, peers.size() <= 3); }
+    private void hurry(boolean on) { for (Peer p : peers) p.rhythm.set(p.pace, on, peers.size() <= 3, p.far.level() == LongRange.EXTREME); }
 
     private void openPace(Peer p) {
         if (!p.iInitiated || p.sock == null) return;
@@ -967,16 +967,23 @@ public class RadioService extends Service implements Tracker.Sink {
                     if (status != android.bluetooth.BluetoothGatt.GATT_SUCCESS) return;
                     main.post(() -> {
                         if (p.pace != g) return;
-                        p.far.signal(g, rssi, LongRange.supported(adapter), false);
+                        p.far.signal(g, rssi, LongRange.supported(adapter), group.allCanSmall());
+                        extremes();
                         if (p.far.slipping()) later(measureAgain, slips++ < 30 ? 2_000 : 15_000); else slips = 0;
                         p.rhythm.signal(rssi);
-                        p.rhythm.set(g, voiceOn, peers.size() <= 3);
+                        p.rhythm.set(g, voiceOn, peers.size() <= 3, p.far.level() == LongRange.EXTREME);
                     });
                 }
-                @Override public void onPhyUpdate(android.bluetooth.BluetoothGatt g, int tx, int rx, int status) { main.post(() -> p.far.changed(tx, status)); }
+                @Override public void onPhyUpdate(android.bluetooth.BluetoothGatt g, int tx, int rx, int status) { main.post(() -> { p.far.changed(tx, status); extremes(); }); }
             }, BluetoothDevice.TRANSPORT_LE); }
         catch (RuntimeException ignored) { }
     }
+
+    /** Tells the group when a link of mine starts or stops needing the smaller voice. */
+    private void extremes() { boolean any = false; for (Peer p : peers) any |= p.far.level() == LongRange.EXTREME; group.extreme(any); if (anyLong() != wasLong) { wasLong = !wasLong; if (wasLong) group.again(); } }
+    private boolean wasLong;
+    /** A link is weak enough for long range: time to have another way ready. */
+    boolean anyLong() { for (Peer p : peers) if (p.far.level() != LongRange.NORMAL) return true; return false; }
 
     private long measuredAt;
     private int slips;                                       // readings in a row with a weak link
@@ -988,7 +995,8 @@ public class RadioService extends Service implements Tracker.Sink {
     private void stuck(Peer p) {
         main.post(() -> {
             if (!running || !peers.contains(p)) return;
-            p.far.stuck(p.pace, LongRange.supported(adapter));
+            p.far.stuck(p.pace, LongRange.supported(adapter), group.allCanSmall());
+            extremes();
             group.stuck(p.id);
         });
     }
@@ -1025,6 +1033,7 @@ public class RadioService extends Service implements Tracker.Sink {
         p.box.close();
         closePace(p);
         if (!peers.remove(p)) return;
+        main.post(this::extremes);
         closeQuietly(p.sock);
         if (!linkedTo(p.id)) {
             Friend f = friends.get(p.id);
@@ -1825,6 +1834,7 @@ public class RadioService extends Service implements Tracker.Sink {
                 }
                 if (got < in.length) break;
                 if (!chain.add(in)) continue;
+                pack.small(!testing && group.smallVoice());
                 int n = pack.pack(chain.out);
                 if (n > 0) say(pack.type, pack.packet, n);
             }

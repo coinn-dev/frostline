@@ -114,3 +114,9 @@ real topography behind. Buttons, rows and panels are the same rounded cap (`Key`
 - Changing to long range needs a working link, so a weakening one is measured every 2 s and changes below -80 dBm, or when it falls 7 dB between readings.
 - A dropped link has one second to come back before the other ways open. People are still only told after 20 s.
 - While somebody is missing, both apps also call and listen in Bluetooth's long-range mode (coded PHY), if the hardware has it.
+
+## Extreme range (4.14)
+- Three levels per link (`LongRange`): normal, long (coded S2, below -80 dBm) and extreme (coded S8, below -88 dBm). A stuck call moves up one level at once.
+- S8 carries about an eighth of the data, so voice drops from 32 to 12 kbit/s (`SmallVoice`), in the middle of a call if need be. Every hello says whether that version can do it and whether one of its links needs it. One older version nearby and the group stays at S2 with the normal voice.
+- An extreme link never uses the quick call rhythm: one packet lasts too long for it.
+- The internet line opens as soon as a link goes long range, before a call gets stuck.

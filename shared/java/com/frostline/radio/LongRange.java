@@ -14,9 +14,30 @@ import android.bluetooth.le.ScanSettings;
  * are getting weak, and to find friends who have dropped out. Needs support on both watches.
  */
 public final class LongRange {
-    private static final int GO_LONG = -80, GO_SHORT = -68, LOOK = -72, FALL = 7;
-    private boolean asked;
-    private int last;
+    static final int NORMAL = 0, LONG = 1, EXTREME = 2;
+    private static final int GO_LONG = -80, GO_SHORT = -68, GO_EXTREME = -88, LEAVE_EXTREME = -80, LOOK = -72, FALL = 7;
+    private int level, last;
+
+    /** NORMAL, LONG (about twice as far, half the data) or EXTREME (further again, an eighth of the data). */
+    public int level() { return level; }
+
+    /** Where should a link at this level be now? The change itself needs a working link, so better early than late. */
+    static int want(int level, int before, int now, boolean smallVoice) {
+        if (level == NORMAL) return !goLong(before, now) ? NORMAL : smallVoice && now < GO_EXTREME ? EXTREME : LONG;
+        if (now > GO_SHORT) return NORMAL;
+        if (level == EXTREME) return !smallVoice || now > LEAVE_EXTREME ? LONG : EXTREME;
+        return smallVoice && now < GO_EXTREME ? EXTREME : LONG;
+    }
+
+    @SuppressWarnings("MissingPermission")
+    private void go(BluetoothGatt g, int want) {
+        if (want == level || g == null) return;
+        int mask = want == NORMAL ? BluetoothDevice.PHY_LE_1M_MASK : BluetoothDevice.PHY_LE_CODED_MASK;       // close again: the faster mode uses less battery
+        try {
+            g.setPreferredPhy(mask, mask, want == EXTREME ? BluetoothDevice.PHY_OPTION_S8 : want == LONG ? BluetoothDevice.PHY_OPTION_S2 : BluetoothDevice.PHY_OPTION_NO_PREFERRED);
+            level = want;
+        } catch (RuntimeException ignored) { }               // the link carries on as it was
+    }
 
     /** Weak or getting there: worth measuring again in 2 s, because a rider covers 30 m in that time. */
     public boolean slipping() { return last != 0 && last < LOOK; }
@@ -26,45 +47,28 @@ public final class LongRange {
     /** Should this link go long now? Below the line, or falling towards it fast: the change itself needs a working link. */
     static boolean goLong(int before, int now) { return now < GO_LONG || now < LOOK - 2 && before != 0 && before - now >= FALL; }
 
-    /** A call is stuck: don't wait for the next reading. */
-    @SuppressWarnings("MissingPermission")
-    public void stuck(BluetoothGatt g, boolean supported) {
-        if (asked || g == null || !supported) return;
-        try { g.setPreferredPhy(BluetoothDevice.PHY_LE_CODED_MASK, BluetoothDevice.PHY_LE_CODED_MASK, BluetoothDevice.PHY_OPTION_S2); asked = true; } catch (RuntimeException ignored) { }
-    }
+    /** A call is stuck: don't wait for the next reading, go one step further. */
+    public void stuck(BluetoothGatt g, boolean supported, boolean smallVoice) { if (supported) go(g, level == NORMAL || !smallVoice ? LONG : EXTREME); }
     /** The link was made in the long-range mode. */
-    public void born() { asked = true; }
+    public void born() { level = LONG; }
 
     public static boolean supported(BluetoothAdapter a) {
         return a != null && a.isLeCodedPhySupported() && a.isLeExtendedAdvertisingSupported();
     }
 
     /**
-     * One LongRange per link, on the side that owns the BluetoothGatt. Call gatt.readRemoteRssi() every
-     * 10 s and pass the result here. smallVoice: this group is using Opus. The current format needs twice
-     * the data, so it gets the less extreme long-range setting.
+     * One LongRange per link, on the side that owns the BluetoothGatt. Call gatt.readRemoteRssi() now and then and pass the
+     * result here. smallVoice: everybody in the group can send the smaller voice that the furthest mode needs.
      */
-    @SuppressWarnings("MissingPermission")
     public void signal(BluetoothGatt gatt, int rssi, boolean bothSupportIt, boolean smallVoice) {
         int before = last;
         last = rssi;
-        if (!bothSupportIt) return;
-        try {
-            if (!asked && goLong(before, rssi)) {
-                gatt.setPreferredPhy(BluetoothDevice.PHY_LE_CODED_MASK, BluetoothDevice.PHY_LE_CODED_MASK,
-                        smallVoice ? BluetoothDevice.PHY_OPTION_S8 : BluetoothDevice.PHY_OPTION_S2);
-                asked = true;
-            } else if (asked && rssi > GO_SHORT) { // close again: the faster mode uses less battery
-                gatt.setPreferredPhy(BluetoothDevice.PHY_LE_1M_MASK, BluetoothDevice.PHY_LE_1M_MASK,
-                        BluetoothDevice.PHY_OPTION_NO_PREFERRED);
-                asked = false;
-            }
-        } catch (RuntimeException ignored) { }          // the link carries on as it was
+        if (bothSupportIt) go(gatt, want(level, before, rssi, smallVoice));
     }
 
     /** Call from onPhyUpdate: if the change failed, allow another try later. */
     public void changed(int txPhy, int status) {
-        asked = status == BluetoothGatt.GATT_SUCCESS && txPhy == BluetoothDevice.PHY_LE_CODED;
+        if (status != BluetoothGatt.GATT_SUCCESS || txPhy != BluetoothDevice.PHY_LE_CODED) level = NORMAL; else if (level == NORMAL) level = LONG;
     }
 
     /** Runs beside the normal advertising, only while someone is missing. data: the existing service data. */

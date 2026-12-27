@@ -17,7 +17,9 @@ final class PhoneMic extends Thread {
     private final boolean opus;
     private volatile boolean on = true;
 
-    PhoneMic(boolean opus, Sender to) { super("mic"); this.opus = opus; this.to = to; }
+    private final java.util.function.BooleanSupplier small;
+
+    PhoneMic(boolean opus, java.util.function.BooleanSupplier small, Sender to) { super("mic"); this.opus = opus; this.small = small; this.to = to; }
 
     void finish() { on = false; }
 
@@ -51,6 +53,7 @@ final class PhoneMic extends Thread {
                     got += n;
                 }
                 if (chain.add(in)) {
+                    pack.small(small.getAsBoolean());
                     int n = pack.pack(chain.out);
                     if (n > 0) to.voice(pack.type, java.util.Arrays.copyOf(pack.packet, n));
                 }

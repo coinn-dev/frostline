@@ -20,12 +20,14 @@ final class LinkPace {
         if (rssi < WEAK) close = false;
     }
 
+    /** extreme: one packet lasts longer than the quick rhythm allows. */
+    static int want(boolean talking, boolean few, boolean close, boolean extreme) { return extreme ? USUAL : want(talking, few, close); }
     static int want(boolean talking, boolean few, boolean close) { return talking ? few ? QUICK : USUAL : close ? CALM : USUAL; }
 
     /** Asks only when something changes. */
     @SuppressWarnings("MissingPermission")
-    void set(BluetoothGatt g, boolean talking, boolean few) {
-        int w = want(talking, few, close);
+    void set(BluetoothGatt g, boolean talking, boolean few, boolean extreme) {
+        int w = want(talking, few, close, extreme);
         if (w == now || g == null) return;
         try { if (g.requestConnectionPriority(w)) now = w; } catch (RuntimeException ignored) { }
     }

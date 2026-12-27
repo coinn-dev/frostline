@@ -114,6 +114,10 @@ public final class PhoneRadio extends Service {
             BluetoothManager bm = getSystemService(BluetoothManager.class);
             BluetoothAdapter a = bm == null ? null : bm.getAdapter();
             if (a != null) watches = new Watches(this, a, me, h, wake, links);
+            if (watches != null) { watches.small = this::allCanSmall; watches.extreme = x -> {
+                if (small.mine(x)) sayHello(0);
+                if (watches.anyLong() != wasLong) { wasLong = !wasLong; if (wasLong) h.post(tick); }
+            }; }
             if (watches != null) watches.missing = () -> watch.anyoneOut() || watch.anyoneSlipping(now()) || watches.count() == 0 && linkedAt != 0;
             wifi = new WifiAir(this, h, f -> core.received(wifiLink, f));
             mail = new Mail(this, h, p, this::seen, f -> core.received(netLink, f), f -> h.post(() -> core.received(netLink, f)), id -> watch.near(id), () -> h.post(this::show));
@@ -130,6 +134,7 @@ public final class PhoneRadio extends Service {
         core = new Core(me, key, this::packet);
         synchronized (friends) { friends.clear(); }
         watch = new FriendWatch();
+        small.clear();
         mail.group(key, me);
         core.add(netLink);
         if (wifiOn) core.add(wifiLink);
@@ -351,6 +356,7 @@ public final class PhoneRadio extends Service {
         long age = n.kind == Note.QUICK || n.kind == Note.MEET || n.kind == Note.SEEN ? Math.max(0, Note.clock() - n.about) : 0;
         switch (n.kind) {
             case Note.HELLO:
+                small.heard(f.id, n.value, now());
                 f.opus = (n.value & Note.CAN_OPUS) != 0;
                 if ((n.value & Note.RADIO_LEAVING) != 0) { watch.left(f.id); synchronized (friends) { friends.remove(f.id); } }
                 else if ((n.value & Note.ANSWER_ME) != 0) h.postDelayed(() -> sayHello(0), new Random().nextInt(1_500));
@@ -462,7 +468,7 @@ public final class PhoneRadio extends Service {
             core.send(Proto.TALK, to, ByteBuffer.allocate(2 + n.length).put((byte) Store.color(this)).put((byte) Store.sport(this)).put(n).array());
             awake.acquire(150_000);
             buzz(30);
-            mic = new PhoneMic(everyoneHasOpus(to), new PhoneMic.Sender() {
+            mic = new PhoneMic(everyoneHasOpus(to), () -> small.needed(now()), new PhoneMic.Sender() {
                 @Override public void voice(int type, byte[] p) { h.post(() -> core.send(type, to, p)); }
                 @Override public void stopped(String why) {
                     h.post(() -> { core.send(Proto.TALK_END, to, new byte[0]); mic = null; h.removeCallbacks(calm); h.postDelayed(calm, 5_000); awake.release(); if (why != null) note(why, true); show(); });
@@ -554,8 +560,15 @@ public final class PhoneRadio extends Service {
         sent = l; sentAt = lastSent = now();
     }
 
+    private final SmallVoice small = new SmallVoice();
+    private boolean allCanSmall() {
+        List<Integer> ids = new ArrayList<>();
+        synchronized (friends) { for (Friend f : friends.values()) if (f.heard > 0 && !watch.isOut(f.id)) ids.add(f.id); }
+        return VoiceLib.OK && now() - bridgeSeen >= 30_000 && small.allCan(ids);
+    }
+
     private void sayHello(int flags) {
-        core.send(Proto.NOTE, 0, Note.hello(newId(), flags | (VoiceLib.OK ? Note.CAN_OPUS : 0)).toBytes());
+        core.send(Proto.NOTE, 0, Note.hello(newId(), flags | (VoiceLib.OK ? Note.CAN_OPUS | small.flags() : 0)).toBytes());
         lastSent = now();
     }
 
@@ -593,7 +606,8 @@ public final class PhoneRadio extends Service {
     /** The first ten minutes after losing somebody all the time, then one minute in four. By the clock, so two phones are on together. */
     static boolean wifiTime(long apartMs, boolean lively, long clock) { return apartMs >= 0 && (apartMs < 600_000 || lively || clock / 60_000 % 4 == 0); }
 
-    private boolean apart() { return watch.anyoneOut() || watch.anyoneSlipping(now()) || mail.someoneFar() || (watches == null || watches.count() == 0) && now() - startedAt > 60_000; }
+    private boolean wasLong;
+    private boolean apart() { return watches != null && watches.anyLong() || watch.anyoneOut() || watch.anyoneSlipping(now()) || mail.someoneFar() || (watches == null || watches.count() == 0) && now() - startedAt > 60_000; }
 
     private void events() {
         for (FriendWatch.Event e : watch.check(null, heading, now())) {

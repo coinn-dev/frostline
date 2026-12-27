@@ -48,6 +48,7 @@ final class Group {
         watch = new FriendWatch();
         able.clear();
         opus.clear();
+        small.clear();
         String k = Prefs.sp(s).getString("groupKey", "");
         mail.group(k.isEmpty() ? null : Base64.decode(k, Base64.NO_WRAP), s.id());
     }
@@ -81,9 +82,20 @@ final class Group {
     void stuck(int id) { watch.stuck(id, now()); again(); }
     boolean missing() { return watch.anyoneOut() || watch.anyoneSlipping(now()); }
 
-    private boolean apart() { return watch.anyoneOut() || watch.anyoneSlipping(now()) || mail.someoneFar() || !s.linkedAny() && now() - startedAt > 60_000; }
+    private boolean apart() { return s.anyLong() || watch.anyoneOut() || watch.anyoneSlipping(now()) || mail.someoneFar() || !s.linkedAny() && now() - startedAt > 60_000; }
 
-    private void hello(int flags) { s.sendNote(Note.hello(id(), flags | (VoiceLib.OK ? Note.CAN_OPUS : 0)), 0); lastSaid = now(); }
+    private final SmallVoice small = new SmallVoice();
+    /** Everybody about can send the voice that Bluetooth's furthest mode needs. */
+    boolean allCanSmall() {
+        List<Integer> ids = new ArrayList<>();
+        long recent = System.currentTimeMillis() - 180_000;
+        for (RadioService.Friend f : s.friends()) if (f.id > 0 && (f.direct || f.time > recent)) ids.add(f.id);
+        return VoiceLib.OK && !s.zelloAbout() && small.allCan(ids);
+    }
+    boolean smallVoice() { return small.needed(now()); }
+    void extreme(boolean any) { if (small.mine(any) && s.linkedAny()) hello(0); }
+
+    private void hello(int flags) { s.sendNote(Note.hello(id(), flags | (VoiceLib.OK ? Note.CAN_OPUS | small.flags() : 0)), 0); lastSaid = now(); }
 
     // ---- who is where
 
@@ -212,6 +224,7 @@ final class Group {
         long age = n.kind == Note.QUICK || n.kind == Note.MEET || n.kind == Note.SEEN ? Math.max(0, Note.clock() - n.about) : 0;
         switch (n.kind) {
             case Note.HELLO:
+                small.heard(from, n.value, now());
                 if ((n.value & Note.CAN_OPUS) != 0) opus.add(from); else opus.remove(from);
                 if ((n.value & Note.RADIO_LEAVING) != 0) watch.left(from);
                 else if ((n.value & Note.ANSWER_ME) != 0 && !internet) h.postDelayed(() -> { if (s.linkedAny()) hello(0); }, new Random().nextInt(1_500));
