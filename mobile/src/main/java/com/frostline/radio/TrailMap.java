@@ -468,7 +468,7 @@ final class TrailMap extends View {
         }
         @Override public void onAccuracyChanged(Sensor s, int q) { }
     };
-    private final Runnable every = new Runnable() { @Override public void run() { invalidate(); postDelayed(this, 1_000); } };     // friends move
+    private final Runnable every = new Runnable() { @Override public void run() { invalidate(); PhoneRadio r = PhoneRadio.on; if (r != null) r.looking(); postDelayed(this, 1_000); } };     // friends move
 
     private boolean allowed() { return a.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED; }
 

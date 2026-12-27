@@ -96,7 +96,7 @@ public class RadioService extends Service implements Tracker.Sink {
 
     private static final int RATE = 8000, FRAME = 160, MAX_LINKS = 5;
     private static final long IDLE_OFF_MS = 180_000, BUSY_SCAN_MS = 30_000, RESCAN_EVERY_MS = 90_000,
-            GLANCE_MS = 5_000, STANDBY_EVERY_MS = 45_000, STANDBY_FOR_MS = 3 * 3600_000L, POS_EVERY_MS = 15_000, MAX_VOICE_DELAY = 450, RX_TIMEOUT_MS = 3000,
+            GLANCE_MS = 5_000, STANDBY_EVERY_MS = 45_000, STANDBY_FOR_MS = 3 * 3600_000L, POS_EVERY_MS = 45_000, LOOK_MS = 14_000, MAX_VOICE_DELAY = 450, RX_TIMEOUT_MS = 3000,
             HEARD_MS = 180_000;
     private static final int NOTIF_ID = 7;
     private static final String NOTIF_CH = "radio";
@@ -147,6 +147,7 @@ public class RadioService extends Service implements Tracker.Sink {
         volatile String name = "Friend";
         final Outbox box;
         volatile android.bluetooth.BluetoothGatt pace;     // only used to ask for a quicker link while somebody talks
+        final LinkPace rhythm = new LinkPace();
         final LongRange far = new LongRange();              // the slower, further-reaching Bluetooth mode while the link is weak
         volatile boolean quiet;     // closed on purpose: no "signal lost" buzz
 
@@ -345,6 +346,13 @@ public class RadioService extends Service implements Tracker.Sink {
     private long linkedAt;                                 // when I last had the group (elapsed time), 0 = not this session
     private boolean standby;
 
+    /** Just lost them: every 45 s. After ten minutes every 90 s, after half an hour every 3 min. Opening Frostline looks at once. */
+    private long standbyEvery() {
+        long gone = linkedAt == 0 ? 600_000 : SystemClock.elapsedRealtime() - linkedAt;
+        long every = gone < 600_000 ? STANDBY_EVERY_MS : gone < 1_800_000 ? STANDBY_EVERY_MS * 2 : STANDBY_EVERY_MS * 4;
+        return Prefs.saver(this) ? every * 2 : every;
+    }
+
     private final Runnable idleOff = () -> {
         if (!peers.isEmpty()) return;
         boolean had = linkedAt != 0 && SystemClock.elapsedRealtime() - linkedAt < STANDBY_FOR_MS;
@@ -355,7 +363,7 @@ public class RadioService extends Service implements Tracker.Sink {
             stopScan();
             if (!bridge.online()) status = "Out of range, listening";
             publish();
-            later(this.glance, Prefs.saver(this) ? STANDBY_EVERY_MS * 2 : STANDBY_EVERY_MS);
+            later(this.glance, standbyEvery());
         } else if (tracker.on) {               // keep tracking the day, just stop looking for friends
             stopScan();
             stopAdv();
@@ -479,7 +487,7 @@ public class RadioService extends Service implements Tracker.Sink {
 
     private volatile long beaconMs = 4000;                    // how often to answer: faster for somebody close who is looking
     private Location liveFix;
-    private long liveUntil, beaconUntil, lastFindBuzz;
+    private long liveUntil, lookUntil, beaconUntil, lastFindBuzz;
     private boolean liveOn;
 
     private final android.location.LocationListener liveGps = l -> { liveFix = l; group.me(l); if (!trail.nav.active()) trail.fix(l); notifyMap(); };
@@ -490,6 +498,12 @@ public class RadioService extends Service implements Tracker.Sink {
     /** GPS for a short while without recording a day. Main thread. */
     void live(long ms) {
         liveUntil = Math.max(liveUntil, SystemClock.uptimeMillis() + ms);
+        runLive();
+    }
+
+    private long liveEnds() { return Math.max(liveUntil, lookUntil); }
+
+    private void runLive() {
         if (!liveOn && checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED) {
             startFg();
             try {
@@ -500,7 +514,7 @@ public class RadioService extends Service implements Tracker.Sink {
         }
         main.removeCallbacks(liveTick);
         main.post(liveTick);
-        later(liveEnd, liveUntil - SystemClock.uptimeMillis() + 1000);
+        later(liveEnd, liveEnds() - SystemClock.uptimeMillis() + 1000);
     }
 
     private final Runnable liveEnd = this::stopLive;
@@ -511,7 +525,7 @@ public class RadioService extends Service implements Tracker.Sink {
             Location l = myFix();
             boolean fresh = l != null && SystemClock.elapsedRealtimeNanos() - l.getElapsedRealtimeNanos() < 20_000_000_000L;
             if (now < beaconUntil && fresh && now - lastPosSent > pace() - 300) sendPos(l);
-            if (now < liveUntil) main.postDelayed(this, now < beaconUntil ? pace() : 4000); else stopLive();
+            if (now < liveEnds()) main.postDelayed(this, now < beaconUntil ? pace() : 4000); else stopLive();
         }
     };
 
@@ -520,7 +534,7 @@ public class RadioService extends Service implements Tracker.Sink {
         cancel(liveEnd);
         if (liveOn) getSystemService(android.location.LocationManager.class).removeUpdates(liveGps);
         liveOn = false;
-        liveUntil = beaconUntil = 0;
+        liveUntil = lookUntil = beaconUntil = 0;
     }
 
     /** Asks one friend's watch for fresh positions for the next half minute. */
@@ -529,7 +543,7 @@ public class RadioService extends Service implements Tracker.Sink {
     }
 
     /** A friend is looking for me. Answered only if I share my position; my wrist gets a short buzz the first time. */
-    private void onFind(int who, boolean glance) {
+    private void onFind(int who, boolean glance, boolean brief) {
         if (Prefs.get(this, Prefs.SHARE_POS) != 1) return;
         long now = SystemClock.uptimeMillis();
         if (!glance) {                                       // their talk screen asks by itself: no need to bother anybody
@@ -541,23 +555,37 @@ public class RadioService extends Service implements Tracker.Sink {
         float m = f == null || l == null || Double.isNaN(f.lat) ? 100 : (float) Geo.metres(l.getLatitude(), l.getLongitude(), f.lat, f.lon);
         long every = ShareRate.sendEveryMs(m, Prefs.saver(this), false);
         beaconMs = now < beaconUntil ? Math.min(beaconMs, every) : every;
-        beaconUntil = now + 35_000;
-        live(35_000);
+        long lease = brief ? LOOK_MS : 35_000;               // brief: they ask again every 10 s for as long as they look
+        beaconUntil = Math.max(beaconUntil, now + lease);
+        live(lease);
     }
 
     /** Voice comes first: no more than one position every 3 s while somebody talks. */
     private long pace() { return voiceOn ? Math.max(3000, beaconMs) : beaconMs; }
 
-    /** The talk screen is open: ask the friends nearest to me for quick positions, so their dots move. */
-    void askNear() {
+    /** The talk screen or the map is open: my own position, and quick ones from the friends nearest to me, so their dots move. */
+    void watching() {
+        lookUntil = SystemClock.uptimeMillis() + LOOK_MS;
+        runLive();
+        askNear();
+        measure();
+    }
+
+    /** The screen went off or changed: GPS stops now, unless something else needs it. */
+    void lookedAway() {
+        if (lookUntil == 0) return;
+        lookUntil = 0;
+        if (liveUntil <= SystemClock.uptimeMillis()) stopLive();
+    }
+
+    private void askNear() {
         Location l = myFix();
         java.util.List<Friend> fs = new java.util.ArrayList<>();
         long now = System.currentTimeMillis();
         for (Friend f : friends.values()) if (f.id > 0 && (f.direct || now - f.time < HEARD_MS)) fs.add(f);
         if (fs.isEmpty() || peers.isEmpty() || voiceOn) return;
-        live(35_000);
         fs.sort((a, b) -> Double.compare(away(l, a), away(l, b)));
-        for (Friend f : fs.subList(0, Math.min(5, fs.size()))) { int id = f.id; io.execute(() -> originate(T_FIND, new byte[]{2}, 1, id)); }
+        for (Friend f : fs.subList(0, Math.min(5, fs.size()))) { int id = f.id; io.execute(() -> originate(T_FIND, new byte[]{2, 1}, 2, id)); }
     }
     private static double away(Location l, Friend f) { return l == null || Double.isNaN(f.lat) ? 1e9 : Geo.metres(l.getLatitude(), l.getLongitude(), f.lat, f.lon); }
 
@@ -648,7 +676,7 @@ public class RadioService extends Service implements Tracker.Sink {
             if (!standby) return;
             stopScan();
             if (linkedAt != 0 && SystemClock.elapsedRealtime() - linkedAt >= STANDBY_FOR_MS) { idleOff.run(); return; }
-            later(glance, Prefs.saver(this) ? STANDBY_EVERY_MS * 2 : STANDBY_EVERY_MS);
+            later(glance, standbyEvery());
             return;
         }
         stopScan();
@@ -914,32 +942,35 @@ public class RadioService extends Service implements Tracker.Sink {
         if (running && (!peers.isEmpty() || standby)) later(glance, 20_000);
     }
 
-    /**
-     * Links normally exchange packets every 30 to 50 ms. While somebody talks we ask for every 11 to 15 ms: three times the
-     * chances to repeat what got lost. The side that made the link asks; if it is refused nothing changes.
-     */
-    private void hurry(boolean on) {
-        for (Peer p : peers) {
-            android.bluetooth.BluetoothGatt g = p.pace;
-            if (g != null) try {
-                g.requestConnectionPriority(on && peers.size() <= 3 ? android.bluetooth.BluetoothGatt.CONNECTION_PRIORITY_HIGH : android.bluetooth.BluetoothGatt.CONNECTION_PRIORITY_BALANCED);
-            } catch (RuntimeException ignored) { }
-        }
-    }
+    /** Quick while somebody talks, calm when it is quiet and the signal is good. See LinkPace. */
+    private void hurry(boolean on) { for (Peer p : peers) p.rhythm.set(p.pace, on, peers.size() <= 3); }
 
     private void openPace(Peer p) {
         if (!p.iInitiated || p.sock == null) return;
         try { p.pace = p.sock.getRemoteDevice().connectGatt(this, false, new android.bluetooth.BluetoothGattCallback() {
                 @Override public void onReadRemoteRssi(android.bluetooth.BluetoothGatt g, int rssi, int status) {
-                    if (status == android.bluetooth.BluetoothGatt.GATT_SUCCESS && LongRange.supported(adapter)) main.post(() -> p.far.signal(g, rssi, true, false));
+                    if (status != android.bluetooth.BluetoothGatt.GATT_SUCCESS) return;
+                    main.post(() -> {
+                        if (p.pace != g) return;
+                        if (LongRange.supported(adapter)) p.far.signal(g, rssi, true, false);
+                        p.rhythm.signal(rssi);
+                        p.rhythm.set(g, voiceOn, peers.size() <= 3);
+                    });
                 }
                 @Override public void onPhyUpdate(android.bluetooth.BluetoothGatt g, int tx, int rx, int status) { main.post(() -> p.far.changed(tx, status)); }
             }, BluetoothDevice.TRANSPORT_LE); }
         catch (RuntimeException ignored) { }
     }
 
-    /** How strong are the links I made? Asked now and then while awake; it never wakes the watch. */
-    void measure() { for (Peer p : peers) { android.bluetooth.BluetoothGatt g = p.pace; if (g != null) try { g.readRemoteRssi(); } catch (RuntimeException ignored) { } } }
+    private long measuredAt;
+
+    /** How strong are the links I made? Asked when something arrived anyway, so it never wakes the watch. Main thread. */
+    void measure() {
+        long now = SystemClock.elapsedRealtime();
+        if (now - measuredAt < 15_000) return;
+        measuredAt = now;
+        for (Peer p : peers) { android.bluetooth.BluetoothGatt g = p.pace; if (g != null) try { g.readRemoteRssi(); } catch (RuntimeException ignored) { } }
+    }
 
     private static void closePace(Peer p) {
         android.bluetooth.BluetoothGatt g = p.pace;
@@ -1145,10 +1176,26 @@ public class RadioService extends Service implements Tracker.Sink {
         nm.notify(id, n.build());
     }
 
+    private int usedFrom = -1, percent;
+    private long usedSince;
+
+    /** "9% in 1 h 40 min, about 5% an hour", for the whole watch since the radio came on or it left the charger. */
+    String batteryUse() {
+        long min = (SystemClock.elapsedRealtime() - usedSince) / 60_000;
+        int used = usedFrom - percent;
+        if (usedFrom < 0) return "Charging";
+        if (min < 30 || used < 1) return "Measuring. Look again after half an hour off the charger";
+        return used + "% in " + (min >= 60 ? min / 60 + " h " : "") + min % 60 + " min, about " + Math.round(used * 60f / min) + "% an hour";
+    }
+
     private final android.content.BroadcastReceiver battery = new android.content.BroadcastReceiver() {
         @Override public void onReceive(android.content.Context c, Intent i) {
             int max = i.getIntExtra("scale", 100), pct = i.getIntExtra("level", 100) * 100 / Math.max(1, max);
-            if (i.getIntExtra("plugged", 0) != 0 || pct > 25) { battSent = 100; return; }
+            boolean charging = i.getIntExtra("plugged", 0) != 0;
+            Prefs.low = !charging && (pct <= 30 || Prefs.low && pct <= 35);        // the last third lasts longer: maximum saving by itself
+            if (charging) usedFrom = -1; else if (usedFrom < 0) { usedFrom = pct; usedSince = SystemClock.elapsedRealtime(); }
+            percent = pct;
+            if (charging || pct > 25) { battSent = 100; return; }
             int step = pct <= 5 ? 5 : pct <= 15 ? 15 : 100;
             if (step < battSent && !peers.isEmpty()) {        // once at 15 %, once at 5 %
                 battSent = step;
@@ -1330,10 +1377,11 @@ public class RadioService extends Service implements Tracker.Sink {
                 if (bodyLen > 0 && buf[bodyOff] == 1) bridgeSeen = SystemClock.elapsedRealtime();
                 break;
             case T_FIND:
-                if (target == myId) { boolean glance = bodyLen > 0 && buf[bodyOff] == 2; main.post(() -> onFind(origin, glance)); }
+                if (target == myId) { boolean glance = bodyLen > 0 && buf[bodyOff] == 2, brief = glance && bodyLen > 1; main.post(() -> onFind(origin, glance, brief)); }
                 break;
             case T_POS: {
                 if (bodyLen < 13) return;
+                main.post(this::measure);
                 ByteBuffer pb = ByteBuffer.wrap(buf, bodyOff, bodyLen);
                 float lat = pb.getFloat(), lon = pb.getFloat();
                 int alt = pb.getShort();

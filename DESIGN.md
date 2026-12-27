@@ -89,3 +89,10 @@ real topography behind. Buttons, rows and panels are the same rounded cap (`Key`
 - Text to read sits on a flat block, never straight on the pattern. Keys have an edge, blocks don't.
 - Names step aside for people on the map, and the clock steps aside for a friend straight ahead.
 - Friends pull the watch's grid. It is redrawn only after clear movement, four times a second at most, 1.5 s in battery saver.
+
+## Power (4.10)
+- Nobody looking means nobody pays. The talk screen and the map ask for positions every 10 s while they are open, and every lease ends 14 s later, on my watch and on my friends'. A glance under 4 s asks for nothing.
+- Quiet links with a good signal wake a third as often (`LinkPace`). A weak link keeps its normal rhythm, because range comes first, and a call speeds every link up.
+- Recorded days: GPS every 3 s on a run, 12 s in a queue, 25 s on a lift, 60 s after five minutes still. The barometer notices the next run.
+- Positions go out by themselves every 45 s, not 15: each one wakes every watch in the group.
+- At 30% maximum saving comes on by itself.

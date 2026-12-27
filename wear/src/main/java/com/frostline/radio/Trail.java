@@ -28,6 +28,7 @@ final class Trail implements Nav.Host {
     final Nav nav;
     private String shown = "";
     private boolean gps;
+    private int gpsMs;
 
     Trail(RadioService s, Handler h) { this.s = s; this.h = h; nav = new Nav(this, worker, h::post); }
 
@@ -69,7 +70,7 @@ final class Trail implements Nav.Host {
 
     @Override public void changed() {
         String t = nav.title() + nav.far();
-        if (nav.active() != gps) locate();
+        if (nav.active() != gps || gps && gpsMs != every()) locate();
         if (t.equals(shown)) return;                          // a new distance to show, not every fix
         shown = t;
         s.changed();
@@ -80,15 +81,22 @@ final class Trail implements Nav.Host {
     private final LocationListener own = this::mine;
     private void mine(Location l) { s.guided(l); fix(l); }
 
+    /** On a lift there is nothing to say until the top comes near. */
+    private int every() {
+        Guide.Follow f = nav.follow();
+        return f != null && f.now().kind == Guide.LIFT && f.toNext > 250 && !RadioService.mapOpen() ? 12_000 : 3_000;
+    }
+
     /** A day being recorded brings its own positions. Otherwise GPS runs only while directions are on. */
     void locate() {
         LocationManager lm = s.getSystemService(LocationManager.class);
         boolean want = nav.active();
         s.tracker.watch(want || RadioService.mapOpen());
         gps = want;
+        gpsMs = every();
         lm.removeUpdates(own);
         if (!want || s.tracker.on) return;
-        try { lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 3_000, 0f, own, h.getLooper()); } catch (SecurityException | IllegalArgumentException ignored) { }
+        try { lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, gpsMs, 0f, own, h.getLooper()); } catch (SecurityException | IllegalArgumentException ignored) { }
     }
 
     void fix(Location l) {

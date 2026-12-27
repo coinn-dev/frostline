@@ -143,12 +143,28 @@ public final class PhoneRadio extends Service {
         LocationManager lm = getSystemService(LocationManager.class);
         lm.removeUpdates(gps);
         if (!flag(this, "share") && !visible && !guiding) return;
-        try { lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, visible || guiding ? 3_000 : 10_000, 0, gps, thread.getLooper()); } catch (RuntimeException ignored) { }
+        try { lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, visible || guiding || now() < askedUntil ? 3_000 : 20_000, 0, gps, thread.getLooper()); } catch (RuntimeException ignored) { }
     }
 
     private boolean guiding;
     /** Directions started or ended. */
     void guiding(boolean g) { if (h != null) h.post(() -> { if (g != guiding) { guiding = g; locate(); } }); }
+
+    private long askedUntil, lookedAt;
+    private final Runnable rested = this::locate;
+
+    /** The radio tab or the map is on screen: the nearest five say where they are, every 10 s. Any thread. */
+    void looking() {
+        if (h != null) h.post(() -> {
+            if (now() - lookedAt < 10_000 || talker != 0 || mic != null || watches == null || watches.count() == 0) return;
+            lookedAt = now();
+            List<Friend> l = friends();
+            l.removeIf(this::isOut);
+            Location me = here;
+            if (me != null) l.sort((x, y) -> Double.compare(Double.isNaN(x.lat) ? 1e9 : Geo.metres(me.getLatitude(), me.getLongitude(), x.lat, x.lon), Double.isNaN(y.lat) ? 1e9 : Geo.metres(me.getLatitude(), me.getLongitude(), y.lat, y.lon)));
+            for (Friend f : l.subList(0, Math.min(5, l.size()))) core.send(Proto.ASK_POSITION, f.id, new byte[]{2, 1});
+        });
+    }
 
     void setVisible(boolean v) { visible = v; if (h != null) h.post(this::locate); }
 
@@ -235,7 +251,15 @@ public final class PhoneRadio extends Service {
                 watch.position(id, la, lo, alt, now());
                 arrive(f, la, lo);
                 break;
-            case Proto.ASK_POSITION: if (to == me && here != null && flag(this, "share")) sendPosition(here); break;
+            case Proto.ASK_POSITION:
+                if (to != me || !flag(this, "share")) break;
+                if (here != null) sendPosition(here);
+                boolean slow = now() >= askedUntil;
+                askedUntil = Math.max(askedUntil, now() + (d.length > 1 ? 14_000 : 35_000));
+                if (slow) locate();
+                h.removeCallbacks(rested);
+                h.postDelayed(rested, askedUntil - now() + 500);
+                break;
             case Proto.HELP: help(f, d, to); break;
             case 8:
                 if (d.length > 0) { f.battery = Math.min(100, d[0] & 255); note(f.name + "'s battery is at " + f.battery + "%", false); }
@@ -322,6 +346,7 @@ public final class PhoneRadio extends Service {
         if (mic != null || talker == f.id) return;
         if (talker != 0) return;
         talker = f.id; toMe = onlyMe; voiceAt = now();
+        if (watches != null) watches.talking(true);
         awake.acquire(150_000);
         ear.begin();
         replay.begin(f.name);
@@ -375,8 +400,11 @@ public final class PhoneRadio extends Service {
     private final Runnable silence = new Runnable() {
         @Override public void run() { if (talker == 0) return; if (now() - voiceAt > 2_000) { hush(); show(); } else h.postDelayed(this, 500); }
     };
+    private final Runnable calm = () -> { if (talker == 0 && mic == null && watches != null) watches.talking(false); };
     private void hush() {
         talker = 0;
+        h.removeCallbacks(calm);
+        h.postDelayed(calm, 5_000);
         h.removeCallbacks(silence);
         speaker.end();
         awake.acquire(2_500);
@@ -389,6 +417,7 @@ public final class PhoneRadio extends Service {
             replay.stop();
             if (talker != 0) { note("Wait for " + friend(talker, null).name + " to finish", true); show(); return; }
             if ((watches == null || watches.count() == 0) && !mail.canTalk()) { note("Nobody in range to hear you", true); show(); return; }
+            if (watches != null) watches.talking(true);
             byte[] n = Proto.cut(name(), 48);
             int to = talkTo;
             core.send(Proto.TALK, to, ByteBuffer.allocate(2 + n.length).put((byte) Store.color(this)).put((byte) Store.sport(this)).put(n).array());
@@ -397,7 +426,7 @@ public final class PhoneRadio extends Service {
             mic = new PhoneMic(everyoneHasOpus(to), new PhoneMic.Sender() {
                 @Override public void voice(int type, byte[] p) { h.post(() -> core.send(type, to, p)); }
                 @Override public void stopped(String why) {
-                    h.post(() -> { core.send(Proto.TALK_END, to, new byte[0]); mic = null; awake.release(); if (why != null) note(why, true); show(); });
+                    h.post(() -> { core.send(Proto.TALK_END, to, new byte[0]); mic = null; h.removeCallbacks(calm); h.postDelayed(calm, 5_000); awake.release(); if (why != null) note(why, true); show(); });
                 }
             });
             mic.start();
@@ -467,7 +496,7 @@ public final class PhoneRadio extends Service {
             Note m = meet.active(now());
             if (m != null && meet.position(me, l.getLatitude(), l.getLongitude(), l.getAccuracy(), now())) { share(Note.about(Note.ARRIVED, newId(), m.id)); finish(); }
             long since = now() - sentAt;
-            if (flag(PhoneRadio.this, "share") && (sent == null || since >= 60_000 || since >= 14_000 && sent.distanceTo(l) >= 20)) sendPosition(l);
+            if (flag(PhoneRadio.this, "share") && (sent == null || since >= 60_000 || since >= (now() < askedUntil ? 2_500 : 45_000) && sent.distanceTo(l) >= (now() < askedUntil ? 4 : 20))) sendPosition(l);
             show();
         }
         @Override public void onStatusChanged(String p, int s, Bundle b) { }

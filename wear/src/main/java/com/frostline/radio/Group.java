@@ -60,6 +60,7 @@ final class Group {
     private void tickRun() {
         if (s.linkedAny() && now() - lastSaid >= FriendWatch.HELLO_EVERY_MS - 5_000) hello(0);
         check();
+        s.measure();
         s.trail.clock();
         shareDay(false);
         boolean apart = apart();

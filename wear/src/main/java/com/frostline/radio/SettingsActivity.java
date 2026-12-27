@@ -158,7 +158,9 @@ public class SettingsActivity extends Activity {
             list.addView(WearList.button(c, "Send today to phone", false, this::sendDay));
             list.addView(WearList.header(c, "Battery"));
             choice("Power", Prefs.POWER, new String[]{"Balanced", "Maximum saving"});
-            list.addView(WearList.note(c, "Maximum saving is slower to find friends and tracks your runs less often"));
+            RadioService on = RadioService.get();
+            if (on != null) list.addView(WearList.panel(c, "Battery used", on.batteryUse()));
+            list.addView(WearList.note(c, "Maximum saving is slower to find friends and tracks your runs less often. It comes on by itself at 30%"));
             list.addView(WearList.button(c, "Advanced", false, () -> startActivity(new Intent(c, SettingsActivity.class).putExtra(EXTRA_MORE, true).putExtra(EXTRA_ADVANCED, true))));
             list.addView(WearList.note(c, "Frostline " + BuildConfig.VERSION_NAME.replace(" dev", "") + (BuildConfig.DEV ? " dev" : "")));
             return;

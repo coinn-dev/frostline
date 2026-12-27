@@ -178,7 +178,7 @@ final class RadioTab implements SensorEventListener {
     // ------------------------------------------------------------ live part
 
     private final Runnable soon = this::draw;
-    private final Runnable every = new Runnable() { @Override public void run() { draw(); h.postDelayed(this, 1000); } };
+    private final Runnable every = new Runnable() { @Override public void run() { draw(); PhoneRadio r = PhoneRadio.on; if (r != null) r.looking(); h.postDelayed(this, 1000); } };
 
     void start() {
         if (on) return;

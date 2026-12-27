@@ -35,6 +35,7 @@ final class Watches {
         private boolean closed;
         private BluetoothGatt gatt;
         private final LongRange far = new LongRange();
+        private final LinkPace rhythm = new LinkPace();
 
         Peer(BluetoothSocket s, int id, boolean iCalled) { socket = s; this.id = id; this.iCalled = iCalled; }
 
@@ -241,6 +242,8 @@ final class Watches {
                 if (status == BluetoothGatt.GATT_SUCCESS) h.post(() -> {
                     if (!peers.contains(p)) return;
                     listener.signal(p, rssi);
+                    p.rhythm.signal(rssi);
+                    p.rhythm.set(g, talking, peers.size() <= 3);
                     if (LongRange.supported(adapter)) p.far.signal(g, rssi, true, false); // a watch without it just keeps the normal mode
                 });
             }
@@ -281,6 +284,10 @@ final class Watches {
         for (Peer o : peers) if (o.id == p.id && o.introduced) return;
         listener.lost(p);
     }
+
+    private boolean talking;
+    /** Somebody talks: quick links. Otherwise calm ones, which is what saves the watches' batteries. */
+    void talking(boolean on) { talking = on; for (Peer p : peers) p.rhythm.set(p.gatt, on, peers.size() <= 3); }
 
     private final Runnable rssi = new Runnable() {
         @Override public void run() {

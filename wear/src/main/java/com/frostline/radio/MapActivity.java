@@ -49,10 +49,23 @@ public class MapActivity extends Activity implements RadioService.MapListener, M
         Ui.load(this);
         RadioService.setMapListener(this);
         mv.invalidate();
+        look.run();
     }
+
+    /** While the map is open: where am I, and where are the others? */
+    private final Runnable look = new Runnable() {
+        @Override public void run() {
+            RadioService s = RadioService.get();
+            if (s != null) s.watching();
+            mv.postDelayed(this, 10_000);
+        }
+    };
 
     @Override protected void onStop() {
         RadioService.setMapListener(null);
+        mv.removeCallbacks(look);
+        RadioService s = RadioService.get();
+        if (s != null) s.lookedAway();
         super.onStop();
     }
 

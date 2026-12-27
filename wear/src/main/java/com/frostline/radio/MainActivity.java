@@ -134,7 +134,7 @@ public class MainActivity extends Activity implements RadioService.Listener, Rad
 
     // ---------------------------------------------------------------- which way friends are
 
-    private static final long ASK_MS = 25_000;
+    private static final long ASK_MS = 10_000;
     private final float[] rot = new float[9], out = new float[9], ori = new float[3];
     private boolean front, turning;
     private float heading = Float.NaN, north;
@@ -147,17 +147,17 @@ public class MainActivity extends Activity implements RadioService.Listener, Rad
         turning = want;
         android.hardware.SensorManager sm = getSystemService(android.hardware.SensorManager.class);
         h.removeCallbacks(ask);
-        if (!want) { sm.unregisterListener(this); heading = Float.NaN; face.turn(Float.NaN); return; }
+        if (!want) { RadioService r = RadioService.get(); if (r != null) r.lookedAway(); sm.unregisterListener(this); heading = Float.NaN; face.turn(Float.NaN); return; }
         android.hardware.Sensor c = sm.getDefaultSensor(android.hardware.Sensor.TYPE_ROTATION_VECTOR);
         if (c == null) c = sm.getDefaultSensor(android.hardware.Sensor.TYPE_GEOMAGNETIC_ROTATION_VECTOR);
         if (c != null) sm.registerListener(this, c, 33_000);
-        h.postDelayed(ask, 2_000);                            // a glance at the clock asks nobody for anything
+        h.postDelayed(ask, 4_000);                            // a glance at the clock asks nobody for anything
     }
 
     private final Runnable ask = new Runnable() {
         @Override public void run() {
             RadioService s = RadioService.get();
-            if (s != null) s.askNear();
+            if (s != null) s.watching();
             h.postDelayed(this, ASK_MS);
         }
     };

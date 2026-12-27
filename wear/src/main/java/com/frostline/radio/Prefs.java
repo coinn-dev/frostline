@@ -97,7 +97,8 @@ final class Prefs {
     static long maxTalkMs(Context c) { return MAXTALK_S[Math.floorMod(get(c, MAXTALK), MAXTALK_S.length)] * 1000L; }
 
     /** Maximum battery saving: gentler Bluetooth, slower GPS and position sharing. */
-    static boolean saver(Context c) { return get(c, POWER) == 1; }
+    static boolean saver(Context c) { return low || get(c, POWER) == 1; }
+    static volatile boolean low;                             // 30 % or less: saves by itself until it is charged
 
     static int gpsMs(Context c) { return saver(c) ? GPS_MS[2] : GPS_MS[get(c, GPS_RATE)]; }
 

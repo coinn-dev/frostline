@@ -63,8 +63,8 @@ final class Tracker implements LocationListener, SensorEventListener {
 
     // GPS is the hungriest part of a day out. It runs at full rate only while riding: on lifts, in queues and at lunch
     // it slows right down, and the barometer (almost free) notices the next descent.
-    private static final int SLOW_MS = 12_000;
-    private static final long STILL_MS = 60_000;
+    private static final int SLOW_MS = 12_000, LIFT_MS = 25_000, LUNCH_MS = 60_000;
+    private static final long STILL_MS = 60_000, LONG_MS = 300_000;
     private int base = 3000;
     int rateMs;
     private boolean watched;                          // somebody is looking at the map: no batching
@@ -96,7 +96,7 @@ final class Tracker implements LocationListener, SensorEventListener {
         try {
             if (android.os.Build.VERSION.SDK_INT >= 31) {        // unwatched fixes may arrive in groups, so the watch sleeps in between
                 android.location.LocationRequest q = new android.location.LocationRequest.Builder(ms).setMinUpdateIntervalMillis(ms * 2 / 3)
-                        .setQuality(android.location.LocationRequest.QUALITY_HIGH_ACCURACY).setMaxUpdateDelayMillis(watched ? 0 : Math.max(15_000, ms)).build();
+                        .setQuality(android.location.LocationRequest.QUALITY_HIGH_ACCURACY).setMaxUpdateDelayMillis(watched ? 0 : Math.max(45_000, ms)).build();
                 lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, q, ctx.getMainExecutor(), this);
             } else lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, ms, 0f, this, Looper.getMainLooper());
             return true;
@@ -106,7 +106,7 @@ final class Tracker implements LocationListener, SensorEventListener {
     void watch(boolean w) {
         if (watched == w) return;
         watched = w;
-        if (on) ask(rateMs);
+        if (on) { int was = rateMs; pace(); if (rateMs == was) ask(rateMs); }
     }
 
     private void pace() {
@@ -117,7 +117,8 @@ final class Tracker implements LocationListener, SensorEventListener {
             slowTop = Double.isNaN(slowTop) ? ema : Math.max(slowTop, ema);
             if (ema < slowTop - 5) { rest = false; onLift = false; movedAt = now; }        // going down: ride
         }
-        int want = rest ? Math.max(base, SLOW_MS) : base;
+        // nobody looking: a lift is a straight line, and lunch is a dot
+        int want = !rest ? base : Math.max(base, watched || baro == null ? SLOW_MS : now - movedAt > LONG_MS ? LUNCH_MS : onLift ? LIFT_MS : SLOW_MS);
         if (want == rateMs) return;
         slowTop = Double.NaN;
         ask(want);
