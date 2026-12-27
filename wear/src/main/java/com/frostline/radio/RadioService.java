@@ -297,6 +297,7 @@ public class RadioService extends Service implements Tracker.Sink {
         if (tone != null) tone.release();
         io.shutdown();
         instance = null;
+        Faces.refresh(this);
         super.onDestroy();
     }
 
@@ -2096,6 +2097,7 @@ public class RadioService extends Service implements Tracker.Sink {
             telling.set(false);
             Listener l = listener;
             if (l != null) l.onRadio(snapshot());
+            Faces.refresh(this);
             String st = peers.isEmpty() && bridge.online() ? "On Zello" : farStatus();
             String text = Ui.ch(channel) + " · " + (tracker.on ? "Recording · " : "") + st;
             if (running && !text.equals(lastNotif)) {
@@ -2111,7 +2113,9 @@ public class RadioService extends Service implements Tracker.Sink {
         return peers.isEmpty() ? n + (n == 1 ? " friend" : " friends") + " over the internet" : status + ", " + n + " online";
     }
 
-    private Snapshot snapshot() {
+    boolean isOn() { return running; }
+
+    Snapshot snapshot() {
             Snapshot s = new Snapshot();
             s.state = state;
             s.channel = channel;

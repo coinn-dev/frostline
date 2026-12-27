@@ -245,6 +245,13 @@ final class RadioTab implements SensorEventListener {
 
         String code = PhoneRadio.prefs(a).getString("code", "");
         title.setText((s == null ? "Radio off" : s.status()).toUpperCase(Locale.ROOT));
+        String worn = HomeLogo.app(a) + " " + HomeLogo.dot(a) + (s != null);
+        if (!worn.equals(note.getTag())) {
+            note.setTag(worn);
+            note.setCompoundDrawablePadding(a.dp(9));
+            note.setCompoundDrawablesRelativeWithIntrinsicBounds(HomeLogo.logo(a, a.dp(30)), null, null, null);
+            note.setGravity(Gravity.CENTER_VERTICAL);
+        }
         note.setText(s == null ? "Talk to Frostline watches and phones nearby. No signal needed."
                 : String.format(Locale.US, "Channel %02d", PhoneRadio.channel(a)) + (code.isEmpty() ? ", no group code yet. Set it in Setup" : ", code " + code)
                 + (all.isEmpty() ? ". Friends need the same." : ""));

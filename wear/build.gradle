@@ -7,8 +7,8 @@ android {
         applicationId 'com.frostline.radio'   // same id as the phone app = they can talk to each other
         minSdk 30
         targetSdk 35
-        versionCode 63
-        versionName '4.17'
+        versionCode 64
+        versionName '4.18'
         // ./gradlew -Pdev=true builds the developer's own version, with the test broadcast
         buildConfigField 'boolean', 'DEV', project.hasProperty('dev') ? 'true' : 'false'
         if (project.hasProperty('dev')) versionNameSuffix ' dev'
@@ -46,4 +46,9 @@ android {
 
 dependencies {
     implementation 'com.google.android.gms:play-services-wearable:19.0.0'
+    // the tile and the shortcut on the watch face
+    implementation 'androidx.wear.tiles:tiles:1.4.1'
+    implementation 'androidx.wear.protolayout:protolayout:1.2.1'
+    implementation 'androidx.wear.watchface:watchface-complications-data-source:1.2.1'
+    implementation 'androidx.concurrent:concurrent-futures:1.2.0'
 }

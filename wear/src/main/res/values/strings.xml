@@ -1,3 +1,4 @@
 <resources>
     <string name="app_name">Frostline</string>
+    <string name="tile">Is the radio on, and who is in range. Tap to open.</string>
 </resources>

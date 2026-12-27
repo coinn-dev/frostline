@@ -706,6 +706,9 @@ public class PhoneActivity extends Activity {
             Store.sp(this).edit().putBoolean("gravity", !GridStage.gravity(this)).apply();
             build();
         });
+        item(card, "Logo on your home screen", "Looks like the app icon, in your colours. It also shows if the radio is on and who is in range.", "ADD", v -> {
+            if (!HomeLogo.add(this)) Toast.makeText(this, "Hold an empty spot on your home screen, tap Widgets, then Frostline", Toast.LENGTH_LONG).show();
+        });
     }
 
     private void blocks(LinearLayout into, int[] colors, String[] names, int picked, int perRow, java.util.function.IntConsumer onPick) {

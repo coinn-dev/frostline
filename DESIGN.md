@@ -143,3 +143,9 @@ real topography behind. Buttons, rows and panels are the same rounded cap (`Key`
 
 ## Logo (4.17)
 - A peak with its snow line, the "frost line", and a signal coming off the top. `logo_front` on orange `@color/logo`, as an adaptive icon, so every launcher cuts its own shape. `logo_one` is the one-colour version for Android 13 themed icons, `ic_stat_radio` the notification sign. `logo.svg` is the picture for GitHub.
+
+## The logo is alive (4.18)
+- `Logo` (shared) draws it: the mountain in the app's colour, the waves in the colour of my dot, grey while the radio is off. The ground is always dark, so any two colours can be told apart, and the mountain uses the dark-mode key colour even in light mode.
+- Watch: in the menu, on a tile (`FrostTile`) and on the watch face (`FaceShortcut`, small picture, icon or number of friends in range). `Faces` decides what they show and asks for an update only when that changed, at most every 15 s, at once when the radio goes on or off. The tile is one picture drawn by the app itself, so it looks like the app.
+- Phone: under the title on Radio, in the radio's notification, and as a widget cut to the shape of the phone's own icons (`HomeLogo`).
+- The app icon itself can't follow: Android only allows swapping between icons built in, and launchers may drop or move the icon when that happens. It has fixed colours, orange and ice blue.

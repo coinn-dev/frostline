@@ -73,6 +73,7 @@ public class MainActivity extends Activity implements RadioService.Listener, Rad
         RadioService.setListener(null);
         front = false;
         compass();
+        Faces.refresh(this);                                 // colours may have been changed
         super.onStop();
     }
 

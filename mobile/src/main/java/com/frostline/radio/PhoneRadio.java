@@ -91,6 +91,7 @@ public final class PhoneRadio extends Service {
     private Notification note(String s) {
         PendingIntent off = PendingIntent.getService(this, 1, new Intent(this, PhoneRadio.class).setAction("off"), PendingIntent.FLAG_IMMUTABLE);
         return new Notification.Builder(this, "radio").setSmallIcon(R.drawable.ic_stat_radio).setContentTitle("Frostline radio is on").setContentText(s)
+                .setLargeIcon(Logo.bitmap(192, HomeLogo.app(this), HomeLogo.dot(this), true, null)).setColor(HomeLogo.app(this))
                 .setContentIntent(open()).setOngoing(true).setOnlyAlertOnce(true).addAction(new Notification.Action.Builder(null, "Turn off", off).build()).build();
     }
 
@@ -101,6 +102,7 @@ public final class PhoneRadio extends Service {
 
     private void begin() {
         on = this;
+        HomeLogo.refresh(this);
         SharedPreferences p = prefs(this);
         me = p.getInt("id", 0);
         if (me == 0) { me = new java.security.SecureRandom().nextInt(2_147_483_646) + 1; p.edit().putInt("id", me).apply(); }
@@ -219,6 +221,7 @@ public final class PhoneRadio extends Service {
 
     @Override public void onDestroy() {
         on = null;
+        HomeLogo.refresh(this);
         if (h != null) h.post(() -> {
             h.removeCallbacksAndMessages(null);
             wake.stop();
@@ -705,7 +708,9 @@ public final class PhoneRadio extends Service {
         Runnable r = changed;
         if (r != null) r.run();
         String s = status();
-        if (!s.equals(shown)) { shown = s; getSystemService(NotificationManager.class).notify(1, note(s)); }
+        HomeLogo.refresh(this);
+        String look = s + HomeLogo.app(this) + HomeLogo.dot(this);
+        if (!look.equals(shown)) { shown = look; getSystemService(NotificationManager.class).notify(1, note(s)); }
     }
     private String shown = "";
 
@@ -716,12 +721,17 @@ public final class PhoneRadio extends Service {
         if (talker != 0) return friend(talker, null).name + (toMe ? " is talking only to you" : " is talking");
         if (watches == null) return "This phone has no Bluetooth";
         if (booster) return "Booster, " + watches.count() + (watches.count() == 1 ? " link" : " links");
-        int n = 0;
-        synchronized (friends) { for (Friend f : friends.values()) if (f.heard > 0 && !watch.isOut(f.id)) n++; }
+        int n = near();
         int far = mail == null ? 0 : mail.farOnline();
         if (n > 0 && watches.count() > 0) return n + (n == 1 ? " friend in range" : " friends in range") + (far > 0 ? ", " + far + " online" : "");
         return far > 0 ? far + (far == 1 ? " friend" : " friends") + " over the internet" : watches.status;
     }
+    private int near() { int n = 0; synchronized (friends) { for (Friend f : friends.values()) if (f.heard > 0 && !watch.isOut(f.id)) n++; } return n; }
+    /** For the home screen. */
+    int inRange() { return watches == null || watches.count() == 0 ? 0 : near(); }
+    boolean isBooster() { return booster; }
+    /** My colours were changed: the notification wears them too. */
+    void recolour() { if (h != null) h.post(this::show); }
     int talkingTo() { return talkTo; }
     int talkerColour() { return talker == 0 ? 0 : friend(talker, null).colour; }
     List<String> log() { synchronized (log) { return new ArrayList<>(log); } }

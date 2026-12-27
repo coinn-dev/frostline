@@ -45,6 +45,7 @@ final class Store {
     static void saveAndPushProfile(Context c, String name, int color, int sport) {
         long ts = System.currentTimeMillis();
         sp(c).edit().putString("name", name).putInt("color", color).putInt("sport", sport).putLong("ts", ts).apply();
+        looks(c);
         PutDataMapRequest r = PutDataMapRequest.create("/profile");
         DataMap m = r.getDataMap();
         m.putString("name", name);
@@ -60,6 +61,7 @@ final class Store {
         if (ts <= sp(c).getLong("ts", 0)) return;
         sp(c).edit().putString("name", m.getString("name", "")).putInt("color", m.getInt("color"))
                 .putInt("sport", m.getInt("sport")).putInt("ch", m.getInt("ch", 1)).putLong("ts", ts).apply();
+        looks(c);
     }
 
     static int ground(Context c) { return sp(c).getInt("ground", 0); }
@@ -69,6 +71,7 @@ final class Store {
     static void saveAndPushLook(Context c, int ground, int accent) {
         long ts = System.currentTimeMillis();
         sp(c).edit().putInt("ground", ground).putInt("accent", accent).putLong("lookTs", ts).apply();
+        looks(c);
         PutDataMapRequest r = PutDataMapRequest.create("/look");
         r.getDataMap().putInt("ground", ground);
         r.getDataMap().putInt("accent", accent);
@@ -79,7 +82,10 @@ final class Store {
     static void applyLook(Context c, DataMap m) {
         if (m.getLong("ts") <= sp(c).getLong("lookTs", 0)) return;
         sp(c).edit().putInt("ground", m.getInt("ground")).putInt("accent", m.getInt("accent")).putLong("lookTs", m.getLong("ts")).apply();
+        looks(c);
     }
+    /** The widget and the notification follow my colours. */
+    private static void looks(Context c) { HomeLogo.refresh(c); PhoneRadio r = PhoneRadio.on; if (r != null) r.recolour(); }
 
     /** When the lifts close, minutes since midnight, 0 for no warning. The same on phone and watch. */
     static void setClose(Context c, int min) {

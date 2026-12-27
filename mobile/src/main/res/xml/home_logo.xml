@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:minWidth="57dp" android:minHeight="57dp" android:targetCellWidth="1" android:targetCellHeight="1"
+    android:initialLayout="@layout/home_logo" android:previewLayout="@layout/home_logo" android:previewImage="@drawable/ic_launcher"
+    android:updatePeriodMillis="0" android:resizeMode="horizontal|vertical" android:widgetCategory="home_screen" android:description="@string/home_logo" />

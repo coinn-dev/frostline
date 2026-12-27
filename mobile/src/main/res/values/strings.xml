@@ -1,3 +1,4 @@
 <resources>
     <string name="app_name">Frostline</string>
+    <string name="home_logo">The Frostline icon in your colours. Shows if the radio is on and who is in range.</string>
 </resources>

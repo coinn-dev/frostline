@@ -67,6 +67,11 @@
 
         <activity android:name=".ZelloActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
 
+        <receiver android:name=".HomeLogo" android:exported="false" android:label="@string/app_name">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/home_logo" />
+        </receiver>
+
         <receiver android:name=".AppUpdate" android:exported="false">
             <intent-filter><action android:name="android.intent.action.MY_PACKAGE_REPLACED" /></intent-filter>
         </receiver>

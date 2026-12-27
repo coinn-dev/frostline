@@ -71,6 +71,14 @@ public class SettingsActivity extends Activity {
             return;
         } else if (!more) {
             // The short menu: only what you need on the mountain, as big keys.
+            android.widget.ImageView logo = new android.widget.ImageView(c);
+            Faces.Now live = Faces.Now.of(c);
+            logo.setImageDrawable(new Logo(live.app, live.dot, live.on, WearList.dp(c, 44)));
+            logo.setContentDescription("Frostline, " + live.title());
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(WearList.dp(c, 44), WearList.dp(c, 44));
+            lp.gravity = android.view.Gravity.CENTER_HORIZONTAL;
+            lp.bottomMargin = WearList.dp(c, 6);
+            list.addView(logo, lp);
             list.addView(WearList.title(c, "Menu"));
             String update = Updater.waiting(c);
             if (update != null) list.addView(WearList.button(c, "Update to " + update, true, this::update));

@@ -48,6 +48,7 @@ final class PhoneLink {
         String name = m.getString("name", "").trim();
         if (name.isEmpty()) return false;
         Prefs.saveProfile(c, name, m.getInt("color"), m.getInt("sport"), ts);
+        faces(c);
         return true;
     }
 
@@ -70,7 +71,9 @@ final class PhoneLink {
         if (ts <= Prefs.sp(c).getLong("lookTs", 0)) return;
         Prefs.sp(c).edit().putInt(Prefs.GROUND, m.getInt("ground")).putInt(Prefs.ACCENT, m.getInt("accent"))
                 .putLong("lookTs", ts).apply();
+        faces(c);
     }
+    private static void faces(Context c) { new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> Faces.refresh(c)); }
 
     // ------------------------------------------------------------ resort maps
 
