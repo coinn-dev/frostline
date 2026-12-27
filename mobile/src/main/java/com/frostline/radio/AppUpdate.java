@@ -53,6 +53,7 @@ public final class AppUpdate extends BroadcastReceiver {
     private static int[] parts(String s) {
         int[] o = new int[3];
         String[] p = s.replaceAll("[^0-9.].*$", "").split("\\.");
+        if (p.length == 2 && p[1].length() > 2) p = new String[]{p[0], p[1].substring(0, 2), p[1].substring(2)};     // 4.151 is 4.15.1, so 4.16 is newer
         for (int i = 0; i < Math.min(3, p.length); i++) try { o[i] = Integer.parseInt(p[i]); } catch (NumberFormatException ignored) { }
         return o;
     }

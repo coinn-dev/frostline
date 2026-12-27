@@ -357,8 +357,9 @@ public class SettingsActivity extends Activity {
         boolean light = Look.isLight(ground);
         int base = Look.base(ground);
         row("Mode", () -> light ? "Light" : "Dark", () -> { Prefs.put(c, Prefs.GROUND, Look.id(base, !light)); PhoneLink.pushLook(c); build(); }, 0);
-        String[] pn = {"Topography", "Warped grid", "Plain"};
+        String[] pn = {"Topography", "Grid", "Plain"};
         row("Pattern", () -> pn[Prefs.get(c, Prefs.BACKDROP) % 3], () -> { Prefs.put(c, Prefs.BACKDROP, (Prefs.get(c, Prefs.BACKDROP) + 1) % 3); build(); }, 0);
+        if (Prefs.get(c, Prefs.BACKDROP) % 3 == 1) row("Gravity", () -> Prefs.get(c, Prefs.GRAVITY) == 1 ? "On, friends bend it" : "Off", () -> { Prefs.put(c, Prefs.GRAVITY, 1 - Prefs.get(c, Prefs.GRAVITY)); build(); }, 0);
         list.addView(WearList.header(c, "Colour: " + Look.BASE_NAMES[base]));
         WearList.swatches(list, Look.keys(light), Look.names(), Look.place(ground), i -> { Prefs.put(c, Prefs.GROUND, Look.id(Look.ORDER[i], light)); PhoneLink.pushLook(c); build(); });
         list.addView(WearList.header(c, "Talk button: " + tn[talk]));

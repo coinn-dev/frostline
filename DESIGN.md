@@ -129,3 +129,7 @@ real topography behind. Buttons, rows and panels are the same rounded cap (`Key`
 - Range booster: a spare phone that passes everything on. It never rests its search, always listens and advertises in long range, plays nothing, shares no position, and never confirms a help call. Hellos carry BOOSTER, so nobody is warned when it goes out of range or waits for it at a meeting point.
 - For the first minute after losing somebody, long-range adverts go out four times a second instead of once, and the first half minute or so of listening is without breaks.
 - The Zello bridge translates between Opus and 8 kHz (`Bridge`), so the group keeps the good voice and extreme range. Its beacon has a second byte that says so; bridges without it still bring the old format.
+
+## Gravity switch (4.151)
+- Off: a straight grid everywhere, no colours in the lines, and the phone's grid stops animating during calls. One switch on each device: phone Setup > App colours, watch Menu > Colours (only with the Grid pattern).
+- `AppUpdate.newer` reads a version like 4.151 as 4.15.1, so 4.16 counts as newer.

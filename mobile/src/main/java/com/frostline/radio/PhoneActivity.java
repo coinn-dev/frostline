@@ -407,8 +407,8 @@ public class PhoneActivity extends Activity {
         @Override public void draw(android.graphics.Canvas c) {
             android.graphics.Rect r = getBounds();
             if (r.isEmpty()) return;
-            int key = (BG * 31 + GRID) * 31 + r.width() * 7 + r.height();
-            if (still == null || stillKey != key) { still = GridStage.still(r.width(), r.height(), BG, GRID, GRID_STRONG, getResources().getDisplayMetrics().density); stillKey = key; }
+            int key = (BG * 31 + GRID) * 31 + r.width() * 7 + r.height() + (GridStage.gravity(PhoneActivity.this) ? 0 : 1 << 30);
+            if (still == null || stillKey != key) { still = GridStage.still(r.width(), r.height(), BG, GRID, GRID_STRONG, getResources().getDisplayMetrics().density, GridStage.gravity(PhoneActivity.this)); stillKey = key; }
             c.drawBitmap(still, r.left, r.top, null);
         }
         @Override public void setAlpha(int a) { }
@@ -702,6 +702,10 @@ public class PhoneActivity extends Activity {
         card.addView(label("Colour: " + Look.BASE_NAMES[base]));
         blocks(card, Look.keys(light), Look.names(), Look.place(g), 6, i -> { Store.saveAndPushLook(this, Look.id(Look.ORDER[i], light), a); build(); });
         card.addView(button(light ? "Switch to dark" : "Switch to light", false, v -> { Store.saveAndPushLook(this, Look.id(base, !light), a); build(); }), gap(14));
+        item(card, "Gravity", "Friends bend the grid towards them. Off keeps the lines straight. Your watch has its own switch: Menu, Colours.", GridStage.gravity(this) ? "ON" : "OFF", v -> {
+            Store.sp(this).edit().putBoolean("gravity", !GridStage.gravity(this)).apply();
+            build();
+        });
     }
 
     private void blocks(LinearLayout into, int[] colors, String[] names, int picked, int perRow, java.util.function.IntConsumer onPick) {

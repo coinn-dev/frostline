@@ -40,6 +40,7 @@ final class GridStage extends View {
     private float heading = Float.NaN, shown = Float.NaN, me, tme;           // me: how hard I pull, more while I talk
     private float calm, tcalm;                              // the watch's own four pulls: strong while nobody is here
     private static final float[][] CALM = {{0.10f, 0.40f, 0.66f, 0.55f}, {0.92f, 0.70f, 0.70f, -0.50f}, {0.86f, 0.26f, -0.50f, 0.35f}, {0.22f, 0.94f, -0.48f, 0.45f}};
+    private boolean gravity;                                // off: a straight grid, and nothing moves but the friends
     private boolean on, onAir, moving, hearing;
     private long last, talkedAt;
     private float[] fine = new float[0], bold = new float[0];
@@ -55,11 +56,14 @@ final class GridStage extends View {
         lit.setStrokeCap(Paint.Cap.ROUND);
     }
 
+    static boolean gravity(android.content.Context c) { return Store.sp(c).getBoolean("gravity", true); }
+
     // ------------------------------------------------------------ what is going on
 
     void set(boolean on, boolean onAir, List<Mark> marks) {
         this.on = on;
         this.onAir = onAir;
+        gravity = gravity(a);
         tme = onAir ? 1 : on ? 0.5f : 0;
         tcalm = marks.isEmpty() ? 1 : 0.35f;
         if (last == 0 && me == 0 && calm == 0) { me = tme; calm = tcalm; }
@@ -153,7 +157,7 @@ final class GridStage extends View {
         calm += (tcalm - calm) * k;
         busy |= Math.abs(tme - me) + Math.abs(tcalm - calm) > 0.01f;
         if (onAir || hearing) talkedAt = now;
-        return busy || !still && (onAir || hearing);
+        return busy || gravity && !still && (onAir || hearing);
     }
 
     // ------------------------------------------------------------ drawing
@@ -162,6 +166,7 @@ final class GridStage extends View {
 
     /** Pulls a point of the grid towards every body. */
     private void bend(float x, float y, float time) {
+        if (!gravity) { bx = x; by = y; return; }
         float ox = x, oy = y, q = 74 * dp, z = 88 * dp;
         for (float[] m : CALM) {
             float dx = x - m[0] * getWidth(), dy = y - m[1] * getHeight(), e = calm * (float) Math.exp(-(dx * dx + dy * dy) / (2 * z * z));
@@ -221,7 +226,7 @@ final class GridStage extends View {
         p.setStrokeWidth(1.4f * dp);
         c.drawLines(bold, 0, nb, p);
         if (onAir) glow(c, cx(), cy(), 190 * dp, RadioTab.LIVE);
-        for (Body b : order) if (!b.m.out) glow(c, b.x, b.y, (b.m.talking ? 210 : 104) * dp, b.m.colour);
+        for (Body b : order) if (!b.m.out && (gravity || b.m.talking)) glow(c, b.x, b.y, (b.m.talking ? 210 : 104) * dp, b.m.colour);
 
         p.setStyle(Paint.Style.FILL);                                               // the grid runs out into the page below
         p.setShader(new android.graphics.LinearGradient(0, H - 64 * dp, 0, H, a.BG & 0xFFFFFF, a.BG, Shader.TileMode.CLAMP));
@@ -325,7 +330,7 @@ final class GridStage extends View {
     // ------------------------------------------------------------ the still one, behind the other tabs
 
     /** The watch's own four pulls, on a tall screen. Painted once, quietly: it sits behind text. */
-    static android.graphics.Bitmap still(int w, int h, int ground, int line, int strong, float dp) {
+    static android.graphics.Bitmap still(int w, int h, int ground, int line, int strong, float dp, boolean gravity) {
         android.graphics.Bitmap b = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.RGB_565);
         Canvas c = new Canvas(b);
         c.drawColor(ground);
@@ -343,7 +348,7 @@ final class GridStage extends View {
                 boolean first = true;
                 for (float t = -4 * cell; t < (dir == 0 ? h : w) + 4 * cell; t += 10 * dp) {
                     float x = dir == 0 ? i * cell : t, y = dir == 0 ? t : i * cell, ox = x, oy = y;
-                    for (float[] m : pull) {
+                    if (gravity) for (float[] m : pull) {
                         float dx = x - m[0] * w, dy = y - m[1] * h, e = (float) Math.exp(-(dx * dx + dy * dy) / (2 * reach * reach));
                         ox -= e * (m[2] * dx - m[3] * dy);
                         oy -= e * (m[2] * dy + m[3] * dx);

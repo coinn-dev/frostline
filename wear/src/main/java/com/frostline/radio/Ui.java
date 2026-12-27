@@ -17,7 +17,8 @@ import java.util.Locale;
 final class Ui {
     static int BG, S1, S2, S3, LINE, EDGE, T1, T2, T3, ACCENT, ON_ACCENT, ACCENT_TEXT, LIVE, GRID, GRID_STRONG, MAP_BG;
     static boolean night, light, redKey;
-    static int back;                                  // 0 topography, 1 warped grid, 2 plain
+    static int back;                                  // 0 topography, 1 grid, 2 plain
+    static boolean gravity = true;                    // friends pull the grid. Off: straight lines
 
     static {
         apply(false, 0);
@@ -25,6 +26,7 @@ final class Ui {
 
     static void load(Context c) {
         back = Prefs.get(c, Prefs.BACKDROP);
+        gravity = Prefs.get(c, Prefs.GRAVITY) == 1;
         if (topo == null && back == 0) {
             try (java.io.InputStream in = c.getResources().openRawResource(R.raw.topo)) {
                 byte[] b = new byte[TN * TN];
@@ -86,7 +88,7 @@ final class Ui {
      */
     static android.graphics.Bitmap backdrop(int w, int h) {
         if (w <= 0 || h <= 0 || back == 2) return null;
-        int key = ((BG * 31 + GRID) * 31 + ACCENT) * 3 + back;
+        int key = ((BG * 31 + GRID) * 31 + ACCENT) * 6 + back + (gravity ? 0 : 3);
         if (backdrop != null && bdW == w && bdH == h && bdKey == key) return backdrop;
         android.graphics.Bitmap b = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.RGB_565);   // opaque: half the RAM of ARGB
         Canvas c = new Canvas(b);
@@ -99,7 +101,7 @@ final class Ui {
             bdKey = key;
             return b;
         }
-        drawGrid(c, w, h, PULL);
+        drawGrid(c, w, h, gravity ? PULL : new float[0][]);
         backdrop = b;
         bdW = w;
         bdH = h;
@@ -176,7 +178,7 @@ final class Ui {
      * @return the ordinary backdrop if there is no grid or nobody to show
      */
     static android.graphics.Bitmap backdrop(int w, int h, float[][] pull, boolean saver) {
-        if (back != 1 || pull.length == 0 || w <= 0 || h <= 0) return backdrop(w, h);
+        if (back != 1 || !gravity || pull.length == 0 || w <= 0 || h <= 0) return backdrop(w, h);
         int key = (BG * 31 + GRID) * 31 + w;
         long now = android.os.SystemClock.uptimeMillis();
         boolean fresh = living != null && livingKey == key, moved = !fresh || pull.length != livingPull.length;
