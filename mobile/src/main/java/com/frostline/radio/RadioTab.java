@@ -152,16 +152,16 @@ final class RadioTab implements SensorEventListener {
     void settings(LinearLayout set) {
         SharedPreferences p = PhoneRadio.prefs(a);
         String code = p.getString("code", "");
-        a.item(set, "Group code", code.isEmpty() ? "Not set. Anybody nearby with Frostline can listen and talk." : Code.weak(code) ? "Easy to guess. Tap to make a stronger one." : "Strong. The same on every phone and watch.", code.isEmpty() ? "SET" : Code.show(code), v -> askCode());
-        if (!code.isEmpty()) a.item(set, "Invite to the group", "Sends the code to a friend. Only give it to people who may hear you and see where you are.", "SEND", v -> a.startActivity(android.content.Intent.createChooser(
-                new android.content.Intent(android.content.Intent.ACTION_SEND).setType("text/plain").putExtra(android.content.Intent.EXTRA_TEXT, "Our Frostline group code: " + code + "\nIn the phone app: Setup, Group code. Channel " + PhoneRadio.channel(a) + "."), "Invite to the group")));
-        a.item(set, "Channel", "Everyone needs the same one", String.format(Locale.US, "%02d", PhoneRadio.channel(a)), v -> {
+        a.item(set, "Channel", "Everybody nearby on the same channel can talk and see each other on the map", String.format(Locale.US, "%02d", PhoneRadio.channel(a)), v -> {
             p.edit().putInt("channel", PhoneRadio.channel(a) % 16 + 1).apply();
             again();
         });
-        a.item(set, "Friends see where I am", "While the radio is on", PhoneRadio.flag(a, "share") ? "ON" : "OFF", v -> flip("share"));
+        a.item(set, "Private code (optional)", code.isEmpty() ? "Off. The channel is enough to talk. Turn it on to keep strangers out." : Code.weak(code) ? "On, but easy to guess. Friends without it can't hear you." : "On. Friends without it can't hear you.", code.isEmpty() ? "OFF" : Code.show(code), v -> askCode());
+        if (!code.isEmpty()) a.item(set, "Send the private code", "Sends the code to a friend. Only give it to people who may hear you and see where you are.", "SEND", v -> a.startActivity(android.content.Intent.createChooser(
+                new android.content.Intent(android.content.Intent.ACTION_SEND).setType("text/plain").putExtra(android.content.Intent.EXTRA_TEXT, "Our Frostline private code: " + code + "\nIn the phone app: Setup, Private code. Channel " + PhoneRadio.channel(a) + "."), "Send the private code")));
+        a.item(set, "Friends see where I am", code.isEmpty() ? "While the radio is on. That is anybody nearby on your channel." : "While the radio is on", PhoneRadio.flag(a, "share") ? "ON" : "OFF", v -> flip("share"));
         long used = PhoneRadio.on == null ? 0 : PhoneRadio.on.dataUsed();
-        a.item(set, "Mobile data a day", (code.isEmpty() ? "Needs a group code. " : "") + "Used only when a friend is out of range. An hour of talking is about 15 to 20 MB. Wi-Fi doesn't count."
+        a.item(set, "Mobile data a day", (code.isEmpty() ? "Only works with a private code. " : "") + "Used only when a friend is out of range. An hour of talking is about 15 to 20 MB. Wi-Fi doesn't count."
                 + (used > 0 ? String.format(Locale.US, " Used today: %.1f MB.", used / 1e6) : ""), LIMITS[PhoneRadio.data(a)], v -> {
             p.edit().putInt("dataLimit", (PhoneRadio.data(a) + 1) % LIMITS.length).apply();       // the radio reads it by itself within 15 s
             a.build();
@@ -255,8 +255,7 @@ final class RadioTab implements SensorEventListener {
             note.setGravity(Gravity.CENTER_VERTICAL);
         }
         note.setText(s == null ? "Talk to Frostline watches and phones nearby. No signal needed."
-                : String.format(Locale.US, "Channel %02d", PhoneRadio.channel(a)) + (code.isEmpty() ? ", no code: anybody can listen. Set one in Setup" : ", code " + Code.show(code))
-                + (all.isEmpty() ? ". Friends need the same." : ""));
+                : String.format(Locale.US, "Channel %02d", PhoneRadio.channel(a)) + (code.isEmpty() ? all.isEmpty() ? ". Friends on the same channel can talk." : "" : ", private code on" + (all.isEmpty() ? ". Friends need the same code." : "")));
         Location me = s == null ? null : s.where();
         List<GridStage.Mark> marks = new ArrayList<>();
         for (PhoneRadio.Friend f : all) {
@@ -288,7 +287,7 @@ final class RadioTab implements SensorEventListener {
         drawn = key.toString();
         friends.removeAllViews();
         if (all.isEmpty()) {
-            TextView t = a.text("Nobody yet. They appear by themselves once their radio is on nearby, on the same channel and group code.", 15, a.T2, PhoneActivity.REG);
+            TextView t = a.text("Nobody yet. They appear by themselves once their radio is on nearby, on the same channel" + (code.isEmpty() ? "." : " and with the same private code."), 15, a.T2, PhoneActivity.REG);
             t.setLineSpacing(0, 1.35f);
             friends.addView(t);
         }
@@ -351,11 +350,6 @@ final class RadioTab implements SensorEventListener {
         }
         List<String> ask = new ArrayList<>();
         for (String p : needed()) if (a.checkSelfPermission(p) != PackageManager.PERMISSION_GRANTED) ask.add(p);
-        if (PhoneRadio.prefs(a).getString("code", "").isEmpty() && !PhoneRadio.prefs(a).getBoolean("openOk", false)) {
-            dialog("No group code yet").setMessage("Without one, anybody nearby with Frostline can listen, talk to you and see where you are.")
-                    .setPositiveButton("Set a code", (d, w) -> askCode()).setNegativeButton("Stay open", (d, w) -> { PhoneRadio.prefs(a).edit().putBoolean("openOk", true).apply(); turnOn(); }).show();
-            return;
-        }
         if (ask.isEmpty()) go(); else a.requestPermissions(ask.toArray(new String[0]), ASK_ON);
     }
 
@@ -397,9 +391,10 @@ final class RadioTab implements SensorEventListener {
         e.setSingleLine();
         e.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         e.setText(Code.show(was));
-        AlertDialog d = dialog("Group code").setMessage("Everyone needs the same code. A strong one keeps strangers from listening and seeing where you are. It goes to your own watch too.").setView(e)
-                .setNegativeButton("Cancel", null).setNeutralButton("Make a strong one", null).setPositiveButton("Save", null).show();
+        AlertDialog d = dialog("Private code").setMessage("You don't need one. With a code, only friends who typed the same one can hear you and see where you are, and mobile data can reach friends out of range. Leave it empty for an open channel. It goes to your own watch too.").setView(e)
+                .setNegativeButton(was.isEmpty() ? "Cancel" : "Turn off", null).setNeutralButton("Make a strong one", null).setPositiveButton("Save", null).show();
         d.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> { e.setText(Code.show(Code.make())); e.setSelection(e.length()); });
+        if (!was.isEmpty()) d.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener(v -> { e.setText(""); d.getButton(AlertDialog.BUTTON_POSITIVE).performClick(); });
         d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
             String c = Code.clean(e.getText().toString());
             if (c.equals(was)) { d.dismiss(); return; }
@@ -409,7 +404,7 @@ final class RadioTab implements SensorEventListener {
                 try {
                     p.edit().putString("code", c).putString("key", c.isEmpty() ? "" : Base64.encodeToString(Proto.groupKey(c), Base64.NO_WRAP)).remove("mailAfter").commit();
                     try { Store.pushCode(a, c); } catch (RuntimeException ignored) { }      // no watch
-                    a.runOnUiThread(() -> { again(); if (!c.isEmpty()) Toast.makeText(a, "Now send it to your friends: Invite to the group", Toast.LENGTH_LONG).show(); });
+                    a.runOnUiThread(() -> { again(); if (!c.isEmpty()) Toast.makeText(a, "Now send it to your friends: Send the private code", Toast.LENGTH_LONG).show(); });
                 } catch (java.security.GeneralSecurityException x) { a.runOnUiThread(() -> Toast.makeText(a, "Couldn't save the code", Toast.LENGTH_LONG).show()); }
             }, "key").start();
         });

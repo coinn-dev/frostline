@@ -157,3 +157,13 @@ real topography behind. Buttons, rows and panels are the same rounded cap (`Key`
 - The watch hangs up on a link that hasn't said who it is within 15 s, as the phone did already.
 - The signing password is no longer in the project: builds read FROSTPASS from the environment.
 - Not solved: a packet of ours shows a fixed device number and the time, so a stranger with a receiver can tell that the same device is about. Everybody with the code can pretend to be anybody else in the group. Bluetooth can be jammed.
+
+## A channel is enough (4.20)
+- No code is asked for. Everybody nearby on the same channel can talk. The code is now an optional private code; codes set before stay, and a radio with a code and one without don't link.
+- An open channel never uses the internet: the mailbox's address is made from the code, and one made from "channel 1" would join every stranger in the world.
+- Mistakes found by reading everything, each shown by a failing test first:
+  - Two people calling for help shared one alert: the second replaced the first, and either one's "I'm OK" removed it. On the phone the alarm also started again with every repeat. Now each caller has their own.
+  - Turning the watch's radio off in a call left its volume at the maximum, because the job that puts it back was thrown away.
+  - After changing the code, the mailbox position of the old group was kept, so kept messages of the new group were skipped until its count caught up. `mailOf` says whose position it is.
+  - The phone kept talking to one chosen friend after changing channel or code, when that friend wasn't there any more.
+- A link that sends something the watch can't read is closed, whatever goes wrong while reading it.

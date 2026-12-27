@@ -60,10 +60,13 @@ final class Mail implements Live.Host {
     void group(byte[] groupKey, int myId) {
         drop();
         me = myId;
-        net = groupKey == null ? null : new NetLink(server, groupKey, myId, prefs.getInt("mailAfter", -1));
+        net = null;
+        if (groupKey == null) return;
+        String whose = Integer.toHexString(java.util.Arrays.hashCode(groupKey));
+        if (!whose.equals(prefs.getString("mailOf", ""))) prefs.edit().remove("mailAfter").apply();      // every group's mailbox counts from its own start
+        prefs.edit().putString("mailOf", whose).apply();
+        net = new NetLink(server, groupKey, myId, prefs.getInt("mailAfter", -1));
     }
-
-    void newGroup() { prefs.edit().remove("mailAfter").apply(); }
 
     void stop() { open = urgent = false; drop(); watchNetwork(false); save(true); }
 

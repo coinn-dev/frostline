@@ -96,8 +96,9 @@ public final class PhoneRadio extends Service {
                 .setContentIntent(open()).setOngoing(true).setOnlyAlertOnce(true).addAction(new Notification.Action.Builder(null, "Turn off", off).build()).build();
     }
 
-    private void alert(String chan, int id, String title, String text) {
-        getSystemService(NotificationManager.class).notify(id, new Notification.Builder(this, chan).setSmallIcon(R.drawable.ic_stat_radio)
+    private void alert(String chan, int id, String title, String text) { alert(chan, null, id, title, text); }
+    private void alert(String chan, String tag, int id, String title, String text) {
+        getSystemService(NotificationManager.class).notify(tag, id, new Notification.Builder(this, chan).setSmallIcon(R.drawable.ic_stat_radio)
                 .setContentTitle(title).setContentText(text).setStyle(new Notification.BigTextStyle().bigText(text)).setContentIntent(open()).setAutoCancel(true).build());
     }
 
@@ -131,11 +132,15 @@ public final class PhoneRadio extends Service {
         });
     }
 
-    /** Applies the name, channel, group code and switches. */
+    private String joined = "";
+    /** Applies the name, channel, private code and switches. */
     private void restart() {
         SharedPreferences p = prefs(this);
         String k = p.getString("key", "");
         key = k.isEmpty() ? null : Base64.decode(k, Base64.NO_WRAP);
+        String where = channel(this) + " " + k;
+        if (!where.equals(joined)) talkTo = 0;               // other people here: never keep talking to one who isn't
+        joined = where;
         core = new Core(me, key, this::packet);
         core.fresh = fresh;
         if (watches != null) watches.fresh = fresh;
@@ -361,19 +366,18 @@ public final class PhoneRadio extends Service {
         if (kind == 2) return;
         f.name = named(d, 10, f.name);
         place(f, la, lo, now());
-        if (kind == 0) { getSystemService(NotificationManager.class).cancel(9_000); note(f.name + " cancelled the help call", true); return; }
-        boolean known = helpFrom == f.id && now() - helpAt < 120_000;
-        helpFrom = f.id; helpAt = now();
-        if (known) return;
+        if (kind == 0) { helped.remove(f.id); getSystemService(NotificationManager.class).cancel("help" + f.id, 9_000); note(f.name + " cancelled the help call", true); return; }
+        Long last = helped.put(f.id, now());
+        if (last != null && now() - last < 120_000) return;
         note(f.name + " needs help" + away(f), false);
         if (booster) return;                                // nobody is looking at this phone, so never say that somebody has seen it
-        alert("help", 9_000, f.name + " needs help", "Call them" + (Double.isNaN(la) ? "" : String.format(Locale.US, ". Position %.5f, %.5f", la, lo)));
+        alert("help", "help" + f.id, 9_000, f.name + " needs help", "Call them" + (Double.isNaN(la) ? "" : String.format(Locale.US, ". Position %.5f, %.5f", la, lo)));
         buzz(1_200);
         // Tells their watch that somebody has received it.
         byte[] n = Proto.cut(name(), 48);
         core.send(Proto.HELP, f.id, ByteBuffer.allocate(10 + n.length).put((byte) 2).putFloat(Float.NaN).putFloat(Float.NaN).put((byte) 0).put(n).array());
     }
-    private int helpFrom; private long helpAt;
+    private final Map<Integer, Long> helped = new HashMap<>();      // who called for help, and when I last heard it
 
     private void noted(Friend f, Note n, boolean viaNet, byte[] raw) {
         if (n == null) return;

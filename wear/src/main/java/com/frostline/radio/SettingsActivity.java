@@ -23,6 +23,12 @@ import java.util.function.Supplier;
 
 /** Settings. Tap a row to change it; turn the bezel to scroll. */
 public class SettingsActivity extends Activity {
+    private void nextChannel() {
+        int ch = Prefs.get(this, Prefs.CH) % 16 + 1;
+        Prefs.put(this, Prefs.CH, ch);
+        PhoneLink.pushProfile(this);
+        if (RadioService.get() != null) startForegroundService(new Intent(this, RadioService.class).putExtra(RadioService.EXTRA_CHANNEL, ch));
+    }
 
     static final String EXTRA_ADVANCED = "advanced";
     static final String EXTRA_ONBOARD = "onboard", EXTRA_MORE = "more", EXTRA_COLOURS = "colours", EXTRA_MAPS = "maps";
@@ -93,7 +99,6 @@ public class SettingsActivity extends Activity {
             if (now != null && now.replay.any()) list.addView(WearList.button(c, "Play last call", false, () -> { if (!now.playAgain()) Toast.makeText(c, "Somebody is talking", Toast.LENGTH_SHORT).show(); }));
             list.addView(WearList.button(c, "Directions", false, () -> startActivity(new Intent(c, DirectionsActivity.class))));
             list.addView(WearList.button(c, "Find a friend", false, () -> startActivity(new Intent(c, TalkToActivity.class).putExtra(TalkToActivity.EXTRA_FIND, true))));
-            row("Group code", () -> Prefs.code(c).isEmpty() ? "Not set, anybody can listen" : Code.show(Prefs.code(c)) + (Code.weak(Prefs.code(c)) ? ", easy to guess" : ""), () -> startActivity(new Intent(c, CodeActivity.class)), 0);
             list.addView(WearList.button(c, "Group today", false, () -> startActivity(new Intent(c, DayActivity.class))));
             row("Lifts close", () -> LastLift.time(Prefs.get(c, Prefs.CLOSE)), () -> Trail.setClose(c, LastLift.next(Prefs.get(c, Prefs.CLOSE))), 0);
             choice("Call volume", Prefs.VOICE, VOLUMES);
@@ -139,8 +144,8 @@ public class SettingsActivity extends Activity {
         }
         if (onboard) {
             list.addView(WearList.header(c, "Your group"));
-            row("Group code", () -> Prefs.code(c).isEmpty() ? "Not set, anybody can listen" : Code.show(Prefs.code(c)) + (Code.weak(Prefs.code(c)) ? ", easy to guess" : ""), () -> startActivity(new Intent(c, CodeActivity.class)), 0);
-            list.addView(WearList.note(c, "Pick a number together and type the same one on every watch. It keeps strangers out"));
+            row("Channel", () -> Ui.ch(Prefs.get(c, Prefs.CH)) + " · next ›", this::nextChannel, 0);
+            list.addView(WearList.note(c, "Everybody nearby on the same channel can talk"));
             list.addView(WearList.button(c, "Done", true, () -> {
                 Prefs.sp(c).edit().putBoolean(Prefs.PROFILE_SET, true).apply();
                 PhoneLink.pushProfile(c);
@@ -194,19 +199,14 @@ public class SettingsActivity extends Activity {
         list.addView(WearList.note(c, "The talk limit stops a button pressed in a pocket from talking all day"));
 
         list.addView(WearList.header(c, "Group"));
-        row("Channel", () -> Ui.ch(Prefs.get(c, Prefs.CH)) + " · next ›", () -> {
-            int ch = Prefs.get(c, Prefs.CH) % 16 + 1;
-            Prefs.put(c, Prefs.CH, ch);
-            PhoneLink.pushProfile(c);
-            if (RadioService.get() != null)
-                startForegroundService(new Intent(c, RadioService.class).putExtra(RadioService.EXTRA_CHANNEL, ch));
-        }, 0);
+        row("Channel", () -> Ui.ch(Prefs.get(c, Prefs.CH)) + " · next ›", this::nextChannel, 0);
+        row("Private code", () -> Prefs.code(c).isEmpty() ? "Off, the channel is enough" : Code.show(Prefs.code(c)) + (Code.weak(Prefs.code(c)) ? ", easy to guess" : ""), () -> startActivity(new Intent(c, CodeActivity.class)), 0);
         choice("Relay for friends", Prefs.RELAY, new String[]{"Off", "On"});
         choice("Mobile data a day", Prefs.DATA, new String[]{"Off", "1 MB, messages only", "50 MB, with voice", "200 MB, with voice"});
         row("Used today", () -> { RadioService s = RadioService.get(); return s == null ? "Radio is off" : String.format(java.util.Locale.US, "%.1f MB", s.group.dataUsed() / 1e6); }, () -> { }, 0);
-        list.addView(WearList.note(c, "Used only when a friend is out of range. An hour of talking is about 15 MB. Wi-Fi doesn't count. Needs a group code"));
+        list.addView(WearList.note(c, "Used only when a friend is out of range. An hour of talking is about 15 MB. Wi-Fi doesn't count. Only works with a private code"));
         choice("Reply to private calls", Prefs.AUTO_REPLY, new String[]{"Off", "Next press, within 20 s"});
-        list.addView(WearList.note(c, "Everyone must be on the same channel. Relaying passes voice on to friends out of range"));
+        list.addView(WearList.note(c, "Everybody nearby on the same channel can talk. With a private code, only those who have it. Relaying passes voice on to friends out of range"));
 
         list.addView(WearList.header(c, "Sound"));
         choice("Play calls through", Prefs.SPEAKER, new String[]{"Media", "Alarm, may be louder"});

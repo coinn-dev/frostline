@@ -82,7 +82,7 @@ public class ZelloActivity extends Activity {
         head("4  Check it");
         save = button("Check and send to watch", true, v -> save());
         result = text("", 16, g[5], false, 14);
-        text("Calls that go through Zello leave your group code's protection. Private calls between Galaxy watches never go to Zello. "
+        text("Calls that go through Zello leave the protection of a private code. Private calls between Galaxy watches never go to Zello. "
                 + "The key stays encrypted on this phone. The watch gets a pass that lasts 30 days and renews by itself.", 13, g[7], false, 14);
         if (have) button("Remove iPhone friends", false, v -> { ZelloSetup.forget(this); finish(); });
     }

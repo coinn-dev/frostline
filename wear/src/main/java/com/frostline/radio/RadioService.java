@@ -220,7 +220,7 @@ public class RadioService extends Service implements Tracker.Sink {
     private ToneGenerator tone;
     private Vibrator vibrator;
     Tracker tracker;
-    private volatile Seal seal;               // null = open channel, no group code
+    private volatile Seal seal;               // null = open channel, no private code
     Bridge bridge;                            // to Zello; idle unless switched on
     Group group;                              // who is in range, messages, the meeting point
     Trail trail;                              // directions, and when the lifts close
@@ -332,6 +332,7 @@ public class RadioService extends Service implements Tracker.Sink {
             originate(T_HELP, b, b.length);
         }
         main.removeCallbacksAndMessages(null);
+        restoreVolume.run();                                // it was waiting for the end of the call, and has just been thrown away
         cancelAll();
         telling.set(false);                                 // a waiting screen update was just thrown away: let the next one through
         if (helpLock.isHeld()) helpLock.release();
@@ -1196,7 +1197,7 @@ public class RadioService extends Service implements Tracker.Sink {
         notifyMap();
         if (what == HELP_OFF) {
             if (helpKnown.remove(origin) != null) main.post(() -> {
-                getSystemService(NotificationManager.class).cancel(10);
+                getSystemService(NotificationManager.class).cancel("help" + origin, 10);      // only theirs: somebody else may still need help
                 alert(11, f.name + " is OK", "Help call cancelled", false, null);
                 HelpActivity.cancelled(origin);
             });
@@ -1213,7 +1214,7 @@ public class RadioService extends Service implements Tracker.Sink {
             main.postDelayed(restoreVolume, 4500);
             Intent i = new Intent(this, HelpActivity.class).putExtra(HelpActivity.EXTRA_ID, origin).putExtra(HelpActivity.EXTRA_NAME, f.name)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            alert(10, f.name + " NEEDS HELP", "Tap to find them", true, i);
+            alert(10, origin, f.name + " NEEDS HELP", "Tap to find them", true, i);
             try { startActivity(i); } catch (RuntimeException ignored) { }      // allowed when the app is on screen; else the alert does it
         });
     }
@@ -1221,17 +1222,20 @@ public class RadioService extends Service implements Tracker.Sink {
     /** Tells the person asking that I have seen it. */
     void helpSeen(int origin) { sendHelp(HELP_SEEN, origin); }
 
-    private void alert(int id, String title, String text, boolean urgent, Intent open) {
+    private void alert(int id, String title, String text, boolean urgent, Intent open) { alert(id, 0, title, text, urgent, open); }
+
+    /** who: each caller for help keeps an alert of their own. 0 is nobody in particular. */
+    private void alert(int id, int who, String title, String text, boolean urgent, Intent open) {
         NotificationManager nm = getSystemService(NotificationManager.class);
         String ch = urgent ? "help" : "group";
         nm.createNotificationChannel(new NotificationChannel(ch, urgent ? "Help calls" : "Group alerts",
                 urgent ? NotificationManager.IMPORTANCE_HIGH : NotificationManager.IMPORTANCE_DEFAULT));
-        PendingIntent pi = PendingIntent.getActivity(this, id, open != null ? open : new Intent(this, MainActivity.class),
+        PendingIntent pi = PendingIntent.getActivity(this, who != 0 ? who : id, open != null ? open : new Intent(this, MainActivity.class),
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         Notification.Builder n = new Notification.Builder(this, ch).setSmallIcon(R.drawable.ic_stat_radio).setContentTitle(title)
                 .setContentText(text).setContentIntent(pi).setAutoCancel(true);
         if (urgent) n.setCategory(Notification.CATEGORY_ALARM).setFullScreenIntent(pi, true);
-        nm.notify(id, n.build());
+        if (who != 0) nm.notify("help" + who, id, n.build()); else nm.notify(id, n.build());
     }
 
     private int usedFrom = -1, percent;
@@ -1331,7 +1335,7 @@ public class RadioService extends Service implements Tracker.Sink {
                     onHello(p, h, g == null ? len : h.length);
                 } else if (kind >= T_START && kind <= T_TEST && len >= MESH_HDR) onMesh(p, type, buf, len, pcm);
             }
-        } catch (IOException ignored) {
+        } catch (IOException | RuntimeException ignored) {      // whatever a stranger sends ends that link, never the app
         } finally {
             main.post(() -> onLinkLost(p));
         }
