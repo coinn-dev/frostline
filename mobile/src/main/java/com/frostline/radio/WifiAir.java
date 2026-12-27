@@ -108,6 +108,9 @@ final class WifiAir {
         };
     }
 
+    /** Somebody answers, or did a moment ago. */
+    boolean lively() { return running && !peers.isEmpty(); }
+
     void send(byte[] f) {
         if (f.length > max) return;
         byte[] copy = f.clone();

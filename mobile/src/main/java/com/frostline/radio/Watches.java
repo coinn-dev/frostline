@@ -107,11 +107,14 @@ final class Watches {
     private BluetoothLeAdvertiser advertiser;
     private byte[] intro, key;
     private byte channel;
+    private final Wake wake;
+    private long aloneSince;
+    private int looks;
     private boolean running, scanning, hard;
     private long searchHardUntil;
     String status = "Off";
 
-    Watches(Context c, BluetoothAdapter a, int me, Handler h, Listener l) { ctx = c; adapter = a; this.me = me; this.h = h; listener = l; }
+    Watches(Context c, BluetoothAdapter a, int me, Handler h, Wake w, Listener l) { ctx = c; adapter = a; this.me = me; this.h = h; wake = w; listener = l; }
 
     int count() { int n = 0; for (Peer p : peers) if (p.introduced) n++; return n; }
 
@@ -126,7 +129,7 @@ final class Watches {
 
     void stop() {
         running = false;
-        h.removeCallbacks(again); h.removeCallbacks(rssi);
+        wake.cancel(again); wake.cancel(rest); wake.cancel(glance); h.removeCallbacks(rssi);
         quiet();
         for (Peer p : new ArrayList<>(peers)) { p.close(); drop(p); }
         peers.clear(); calling.clear(); avoid.clear();
@@ -136,14 +139,51 @@ final class Watches {
     }
 
     /** Someone is missing: look hard for two minutes, then gently. */
-    void searchHard() { searchHardUntil = now() + 120_000; refresh(); }
+    void searchHard() { searchHardUntil = now() + 120_000; looks = 0; refresh(); }
+
+    /** Between looks only the advert stays on, which the Bluetooth chip does by itself, so others can still find us. */
+    static long lookEvery(boolean linked, int looks, long aloneMs) {
+        if (linked) return looks < 1 ? 90_000 : looks < 3 ? 180_000 : 360_000;
+        return aloneMs < 600_000 ? 0 : aloneMs < 1_800_000 ? 45_000 : 90_000;     // 0: keep looking
+    }
+    private static final long LOOK_MS = 6_000;
+
+    private final Runnable rest = this::restNow, glance = this::look;
+
+    private void restNow() {
+        if (!running) return;
+        long every = lookEvery(!peers.isEmpty(), looks++, now() - aloneSince);
+        if (every == 0) { wake.later(rest, 60_000); return; }
+        scan(false, false);
+        wake.later(glance, every);
+    }
+    private void look() {
+        if (!running || peers.size() >= MAX) return;
+        if (talking) { wake.later(glance, 20_000); return; }          // the same radio carries the voice
+        scan(true, true);
+        wake.later(rest, LOOK_MS);
+    }
+
+    private void scan(boolean on, boolean sharp) {
+        BluetoothLeScanner s = adapter.getBluetoothLeScanner();
+        if (s == null) return;
+        try {
+            if (scanning) s.stopScan(found);
+            scanning = false;
+            if (!on) return;
+            s.startScan(Collections.singletonList(new ScanFilter.Builder().setServiceData(new ParcelUuid(Proto.SERVICE), new byte[]{channel}, new byte[]{-1}).build()),
+                    new ScanSettings.Builder().setScanMode(sharp ? ScanSettings.SCAN_MODE_BALANCED : ScanSettings.SCAN_MODE_LOW_POWER).build(), found);
+            scanning = true;
+        } catch (RuntimeException ignored) { }
+    }
 
     private final Runnable again = this::refresh;
 
     private void refresh() {
-        h.removeCallbacks(again);
+        wake.cancel(again); wake.cancel(rest); wake.cancel(glance);
         if (!running) return;
-        if (!adapter.isEnabled()) { quiet(); door = null; say("Turn Bluetooth on"); h.postDelayed(again, 5_000); return; }
+        if (!peers.isEmpty()) aloneSince = 0; else if (aloneSince == 0) aloneSince = now();
+        if (!adapter.isEnabled()) { quiet(); door = null; say("Turn Bluetooth on"); wake.later(again, 30_000); return; }
         if (peers.size() >= MAX) { quiet(); say(null); return; }
         try {
             if (door == null) {
@@ -158,18 +198,15 @@ final class Watches {
                     .setAdvertiseMode(hard ? AdvertiseSettings.ADVERTISE_MODE_BALANCED : AdvertiseSettings.ADVERTISE_MODE_LOW_POWER)
                     .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_HIGH).setConnectable(true).setTimeout(0).build(),
                     new AdvertiseData.Builder().addServiceData(new ParcelUuid(Proto.SERVICE), card).build(), advertised);
-            BluetoothLeScanner s = adapter.getBluetoothLeScanner();
-            if (s != null) {
-                s.startScan(Collections.singletonList(new ScanFilter.Builder().setServiceData(new ParcelUuid(Proto.SERVICE), new byte[]{channel}, new byte[]{-1}).build()),
-                        new ScanSettings.Builder().setScanMode(hard ? ScanSettings.SCAN_MODE_BALANCED : ScanSettings.SCAN_MODE_LOW_POWER).build(), found);
-                scanning = true;
-            }
+            scan(true, hard);
             say(null);
             // Android stops scans that run too long and blocks apps that restart them often, so refresh gently.
-            h.postDelayed(again, hard ? Math.max(30_000, searchHardUntil - now()) : 20 * 60_000L);
+            wake.later(again, hard ? Math.max(30_000, searchHardUntil - now()) : 20 * 60_000L);
+            if (!hard) wake.later(rest, peers.isEmpty() ? 60_000 : LOOK_MS);
+            else if (!peers.isEmpty()) wake.later(rest, 30_000);
         } catch (IOException | RuntimeException e) {
             say("Bluetooth is busy, retrying");
-            h.postDelayed(again, 8_000);
+            wake.later(again, 8_000);
         }
     }
 
@@ -192,7 +229,7 @@ final class Watches {
             byte[] d = r.getScanRecord() == null ? null : r.getScanRecord().getServiceData(new ParcelUuid(Proto.SERVICE));
             if (d != null && d.length >= 8) h.post(() -> maybeCall(r.getDevice(), d));
         }
-        @Override public void onScanFailed(int code) { h.post(() -> { scanning = false; h.removeCallbacks(again); h.postDelayed(again, 30_000); }); }
+        @Override public void onScanFailed(int code) { h.post(() -> { scanning = false; wake.later(again, 30_000); }); }
     };
 
     private void maybeCall(BluetoothDevice d, byte[] card) {
@@ -227,7 +264,7 @@ final class Watches {
     private void answer(BluetoothServerSocket d) {
         try {
             while (true) { BluetoothSocket s = d.accept(); h.post(() -> join(s, 0, false)); }
-        } catch (IOException | RuntimeException e) { h.post(() -> { if (door == d) { door = null; if (running) h.postDelayed(again, 2_000); } }); }
+        } catch (IOException | RuntimeException e) { h.post(() -> { if (door == d) { door = null; if (running) wake.later(again, 2_000); } }); }
     }
 
     private void join(BluetoothSocket s, int id, boolean iCalled) {

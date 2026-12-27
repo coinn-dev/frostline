@@ -96,3 +96,9 @@ real topography behind. Buttons, rows and panels are the same rounded cap (`Key`
 - Recorded days: GPS every 3 s on a run, 12 s in a queue, 25 s on a lift, 60 s after five minutes still. The barometer notices the next run.
 - Positions go out by themselves every 45 s, not 15: each one wakes every watch in the group.
 - At 30% maximum saving comes on by itself.
+
+## Power on the phone (4.11)
+- With friends linked it looks for others 6 s at a time, 90 s to 6 min apart, instead of always. Only the advert stays on. Alone, it searches all the time for ten minutes, then in short looks. Opening the Radio tab searches at once.
+- GPS: 3 s while somebody looks or directions run, 20 s on the move, a minute with nobody about, and nearly off after five minutes in one spot. The motion sensor wakes it.
+- The Wi-Fi link to other phones runs for ten minutes after losing somebody, then one minute in four, by the clock so both phones are on together.
+- Timers that matter in a pocket go through `Wake`, never a bare Handler.

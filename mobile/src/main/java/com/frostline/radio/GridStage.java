@@ -81,7 +81,7 @@ final class GridStage extends View {
     }
 
     void turn(float h) {
-        if (Float.isNaN(h) ? Float.isNaN(heading) : Math.abs(((h - heading) % 360 + 540) % 360 - 180) < 1.5f) return;
+        if (Float.isNaN(h) ? Float.isNaN(heading) : Math.abs(((h - heading) % 360 + 540) % 360 - 180) < 2.5f) return;     // a hand is never quite still
         heading = h;
         if (Float.isNaN(shown)) shown = h;
         wake();
@@ -228,7 +228,8 @@ final class GridStage extends View {
 
         me(c);
         for (Body b : order) friend(c, b);
-        if (more) postInvalidateOnAnimation(); else { moving = false; last = 0; }
+        // about 45 pictures a second look the same as 120 here. In the phone's battery saver, 15
+        if (more) postInvalidateDelayed(getContext().getSystemService(android.os.PowerManager.class).isPowerSaveMode() ? 60 : 14); else { moving = false; last = 0; }
     }
 
     /** The lines near somebody take their colour. */

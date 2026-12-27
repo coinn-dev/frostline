@@ -39,7 +39,7 @@ public final class PhoneRadio extends Service {
     private final Mailbag outbox = new Mailbag();
     private final MeetPoint meet = new MeetPoint();
     private Location here, sent;
-    private long sentAt, lastSent, wifiUntil, startedAt;
+    private long sentAt, lastSent, startedAt;
     private boolean wifiOn;
     private PhoneMic mic;
     private final Speaker speaker = new Speaker();
@@ -109,10 +109,11 @@ public final class PhoneRadio extends Service {
         awake.setReferenceCounted(false);
         startedAt = now();
         Cleaner.load(this, p);
+        wake = new Wake(this, h);
         h.post(() -> {
             BluetoothManager bm = getSystemService(BluetoothManager.class);
             BluetoothAdapter a = bm == null ? null : bm.getAdapter();
-            if (a != null) watches = new Watches(this, a, me, h, links);
+            if (a != null) watches = new Watches(this, a, me, h, wake, links);
             wifi = new WifiAir(this, h, f -> core.received(wifiLink, f));
             mail = new Mail(this, h, p, this::seen, f -> core.received(netLink, f), f -> h.post(() -> core.received(netLink, f)), id -> watch.near(id), () -> h.post(this::show));
             restart();
@@ -139,11 +140,39 @@ public final class PhoneRadio extends Service {
 
     private String name() { String n = Store.name(this).trim(); return n.isEmpty() ? "Phone " + me % 1000 : n; }
 
+    private Wake wake;
+    private final Stillness spot = new Stillness();
+    private android.hardware.Sensor motion;                  // almost free: the phone's own "I'm being carried" signal
+    private final android.hardware.TriggerEventListener carried = new android.hardware.TriggerEventListener() {
+        @Override public void onTrigger(android.hardware.TriggerEvent e) { h.post(() -> { resting = false; spot.moved(now()); locate(); }); }
+    };
+    private boolean resting;
+    private long fixedAt;
+
+    /** GPS as seldom as will do: 3 s while somebody looks or directions run, 20 s on the move, a minute with nobody about, and off in one spot. */
+    private long gpsEvery() {
+        if (visible || guiding || now() < askedUntil && !(resting && now() - fixedAt < 120_000)) return 3_000;
+        if (resting) return motion != null ? 300_000 : 60_000;
+        boolean nobody = (watches == null || watches.count() == 0) && !mail.someoneFar();
+        return nobody || getSystemService(PowerManager.class).isPowerSaveMode() ? 60_000 : 20_000;
+    }
+    private long gpsMs;
+
+    private void rest(boolean still) {
+        if (still == resting) return;
+        resting = still;
+        android.hardware.SensorManager sm = getSystemService(android.hardware.SensorManager.class);
+        if (!still) { sm.cancelTriggerSensor(carried, motion); return; }
+        motion = sm.getDefaultSensor(android.hardware.Sensor.TYPE_SIGNIFICANT_MOTION);
+        if (motion != null && !sm.requestTriggerSensor(carried, motion)) motion = null;
+    }
+
     private void locate() {
         LocationManager lm = getSystemService(LocationManager.class);
         lm.removeUpdates(gps);
         if (!flag(this, "share") && !visible && !guiding) return;
-        try { lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, visible || guiding || now() < askedUntil ? 3_000 : 20_000, 0, gps, thread.getLooper()); } catch (RuntimeException ignored) { }
+        gpsMs = gpsEvery();
+        try { lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, gpsMs, 0, gps, thread.getLooper()); } catch (RuntimeException ignored) { }
     }
 
     private boolean guiding;
@@ -166,12 +195,14 @@ public final class PhoneRadio extends Service {
         });
     }
 
-    void setVisible(boolean v) { visible = v; if (h != null) h.post(this::locate); }
+    void setVisible(boolean v) { visible = v; if (h != null) h.post(() -> { locate(); if (v) { if (watches != null && watches.count() == 0) watches.searchHard(); tick.run(); } }); }
 
     @Override public void onDestroy() {
         on = null;
         if (h != null) h.post(() -> {
             h.removeCallbacksAndMessages(null);
+            wake.stop();
+            getSystemService(android.hardware.SensorManager.class).cancelTriggerSensor(carried, motion);
             if (core != null && watches != null) core.send(Proto.NOTE, 0, Note.hello(newId(), Note.RADIO_LEAVING).toBytes());
             if (mic != null) mic.finish();
             speaker.end();
@@ -207,13 +238,15 @@ public final class PhoneRadio extends Service {
             core.remove(p);
             watch.linkLost(p.id, now());
             sayHello(Note.ANSWER_ME);                      // still there, through somebody else?
-            h.postDelayed(PhoneRadio.this::events, 20_500);
+            wake.later(gone, 20_500);
             show();
         }
         @Override public void packet(Watches.Peer p, byte[] b) { core.received(p, b); }
         @Override public void signal(Watches.Peer p, int rssi) { watch.signal(p.id, rssi); }
         @Override public void status() { show(); }
     };
+
+    private final Runnable gone = this::events;
 
     private Friend friend(int id, String name) {
         synchronized (friends) {
@@ -257,8 +290,7 @@ public final class PhoneRadio extends Service {
                 boolean slow = now() >= askedUntil;
                 askedUntil = Math.max(askedUntil, now() + (d.length > 1 ? 14_000 : 35_000));
                 if (slow) locate();
-                h.removeCallbacks(rested);
-                h.postDelayed(rested, askedUntil - now() + 500);
+                wake.later(rested, askedUntil - now() + 500);
                 break;
             case Proto.HELP: help(f, d, to); break;
             case 8:
@@ -491,6 +523,9 @@ public final class PhoneRadio extends Service {
     private final LocationListener gps = new LocationListener() {
         @Override public void onLocationChanged(Location l) {
             here = l;
+            fixedAt = now();
+            rest(spot.at(l.getLatitude(), l.getLongitude(), l.getAccuracy(), now()));
+            if (gpsEvery() != gpsMs) locate();
             screen.post(() -> PhoneNav.of(PhoneRadio.this).fix(l));
             watch.myPosition(l.getLatitude(), l.getLongitude(), l.getAltitude(), now());
             Note m = meet.active(now());
@@ -505,7 +540,7 @@ public final class PhoneRadio extends Service {
     };
 
     private void sendPosition(Location l) {
-        if (now() - l.getElapsedRealtimeNanos() / 1_000_000 > 60_000) return;
+        if (!resting && now() - l.getElapsedRealtimeNanos() / 1_000_000 > 60_000) return;     // in one spot an old position is still right
         byte[] n = Proto.cut(name(), 48);
         core.send(Proto.POSITION, 0, ByteBuffer.allocate(13 + n.length).putFloat((float) l.getLatitude()).putFloat((float) l.getLongitude())
                 .putShort((short) l.getAltitude()).put((byte) Math.min(255, Math.round(l.getSpeed() * 3.6f))).put((byte) Store.color(this)).put((byte) Store.sport(this)).put(n).array());
@@ -525,14 +560,19 @@ public final class PhoneRadio extends Service {
             events();
             boolean apart = apart();
             // The phone-to-phone Wi-Fi link reaches further, but costs battery: only while someone is missing.
-            if (apart) wifiUntil = now() + 120_000;
-            boolean want = now() < wifiUntil && WifiAir.supported(PhoneRadio.this);
+            if (!apart) apartSince = 0; else if (apartSince == 0) apartSince = now();
+            boolean want = wifiTime(apart ? now() - apartSince : -1, wifi.lively(), System.currentTimeMillis()) && WifiAir.supported(PhoneRadio.this);
             if (want != wifiOn) { wifiOn = want; if (want) { core.add(wifiLink); wifi.start(); } else { core.remove(wifiLink); wifi.stop(); } }
             mail.tick(apart, data(PhoneRadio.this), false);
             show();
-            h.postDelayed(this, 15_000);
+            wake.later(this, visible || wifiOn ? 15_000 : apart ? 60_000 - System.currentTimeMillis() % 60_000 + 500 : 110_000);
         }
     };
+    private long apartSince;
+
+    /** The first ten minutes after losing somebody all the time, then one minute in four. By the clock, so two phones are on together. */
+    static boolean wifiTime(long apartMs, boolean lively, long clock) { return apartMs >= 0 && (apartMs < 600_000 || lively || clock / 60_000 % 4 == 0); }
+
     private boolean apart() { return watch.anyoneOut() || mail.someoneFar() || (watches == null || watches.count() == 0) && now() - startedAt > 60_000; }
 
     private void events() {
@@ -549,7 +589,7 @@ public final class PhoneRadio extends Service {
     private void mail(byte[] packet) { mail.offer(packet); }
 
     private byte[] seen() {
-        if (here == null || !flag(this, "share") || now() - here.getElapsedRealtimeNanos() / 1_000_000 > 120_000) return null;
+        if (here == null || !flag(this, "share") || !resting && now() - here.getElapsedRealtimeNanos() / 1_000_000 > 120_000) return null;
         return core.send(Proto.NOTE, 0, Note.seen(newId(), here.getLatitude(), here.getLongitude(), name()).toBytes());
     }
 
