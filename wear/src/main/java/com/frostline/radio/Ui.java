@@ -121,29 +121,47 @@ final class Ui {
         o[1] = oy;
     }
 
-    /** A square grid pulled out of shape. Every fifth line is stronger. */
-    private static void drawGrid(Canvas c, int w, int h, float[][] pull) {
+    private static final int LINES = 20, STEPS = 90;      // lines each side of the middle, pieces in a line
+    private static final float[][] segs = {new float[2 * 32 * STEPS * 4], new float[2 * 9 * STEPS * 4]};
+
+    /** A square grid pulled out of shape. Every fifth line is stronger. A pull with a sixth number, a colour, tints the lines round it. */
+    private static synchronized void drawGrid(Canvas c, int w, int h, float[][] pull) {
         Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
         p.setStyle(Paint.Style.STROKE);
-        p.setStrokeJoin(Paint.Join.ROUND);
-        Path path = new Path();
+        p.setStrokeCap(Paint.Cap.ROUND);
         float[] o = new float[2];
-        int n = 20;                                          // lines each side of the middle
+        int[] n = new int[2];
+        for (int dir = 0; dir < 2; dir++) for (int i = -LINES; i <= LINES; i++) {
+            int kind = i % 5 == 0 ? 1 : 0;
+            float a = i * 1.30f / LINES, px = 0, py = 0;
+            for (int q = 0; q <= STEPS; q++) {
+                float b = -1.30f + q * 2.60f / STEPS;
+                bend(pull, dir == 0 ? a : b, dir == 0 ? b : a, o);
+                float x = w / 2f * (1 + o[0]), y = h / 2f * (1 + o[1]);
+                if (q > 0) { float[] g = segs[kind]; int k = n[kind]; g[k] = px; g[k + 1] = py; g[k + 2] = x; g[k + 3] = y; n[kind] = k + 4; }
+                px = x; py = y;
+            }
+        }
         for (int pass = 0; pass < 2; pass++) {
             p.setColor(pass == 0 ? GRID : GRID_STRONG);
             p.setStrokeWidth(w / (pass == 0 ? 360f : 230f));
-            path.reset();
-            for (int dir = 0; dir < 2; dir++) for (int i = -n; i <= n; i++) {
-                if ((i % 5 == 0) != (pass == 1)) continue;
-                float a = i * 1.30f / n;
-                for (int q = 0; q <= 90; q++) {
-                    float b = -1.30f + q * 2.60f / 90;
-                    bend(pull, dir == 0 ? a : b, dir == 0 ? b : a, o);
-                    float x = w / 2f * (1 + o[0]), y = h / 2f * (1 + o[1]);
-                    if (q == 0) path.moveTo(x, y); else path.lineTo(x, y);
+            c.drawLines(segs[pass], 0, n[pass], p);
+        }
+        for (float[] m : pull) if (m.length > 5) {
+            int col = Float.floatToRawIntBits(m[5]) | 0xFF000000;
+            float x = w / 2f * (1 + m[0]), y = h / 2f * (1 + m[1]), r = w / 2f * (0.34f + 0.34f * m[3]);
+            p.setShader(new android.graphics.RadialGradient(x, y, r, new int[]{col, col & 0xFFFFFF | 0xC0000000, col & 0xFFFFFF}, new float[]{0, 0.45f, 1}, android.graphics.Shader.TileMode.CLAMP));
+            for (int pass = 0; pass < 2; pass++) {
+                p.setStrokeWidth(w / (pass == 0 ? 300f : 200f));
+                float[] g = segs[pass];
+                int from = -1;
+                for (int i = 0; i <= n[pass]; i += 4) {
+                    boolean in = i < n[pass] && Math.abs(g[i] - x) < r && Math.abs(g[i + 1] - y) < r;
+                    if (in && from < 0) from = i;
+                    if (!in && from >= 0) { c.drawLines(g, from, i - from, p); from = -1; }
                 }
             }
-            c.drawPath(path, p);
+            p.setShader(null);
         }
     }
 
@@ -163,7 +181,8 @@ final class Ui {
         long now = android.os.SystemClock.uptimeMillis();
         boolean fresh = living != null && livingKey == key, moved = !fresh || pull.length != livingPull.length;
         if (!moved) for (int i = 0; i < pull.length && !moved; i++)
-            moved = Math.hypot(pull[i][0] - livingPull[i][0], pull[i][1] - livingPull[i][1]) > 0.05 || Math.abs(pull[i][3] - livingPull[i][3]) > 0.06;
+            moved = Math.hypot(pull[i][0] - livingPull[i][0], pull[i][1] - livingPull[i][1]) > 0.05 || Math.abs(pull[i][3] - livingPull[i][3]) > 0.06
+                    || Float.floatToRawIntBits(pull[i][5]) != Float.floatToRawIntBits(livingPull[i][5]);
         if (fresh && (!moved || now - livingAt < (saver ? 1_500 : 250))) return living;
         if (!fresh) living = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.RGB_565);
         Canvas c = new Canvas(living);

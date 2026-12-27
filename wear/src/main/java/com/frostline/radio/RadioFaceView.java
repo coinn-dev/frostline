@@ -121,6 +121,7 @@ public class RadioFaceView extends View {
         float ky = cy + R * 0.005f;
         topEdge = ky - kh - R * 0.03f;
         bottomEdge = ky + kh + R * 0.11f;
+        if (s != null && s.peers > 0) arrange(s.rx ? s.rxId : 0);
         android.graphics.Bitmap bd = Ui.backdrop(getWidth(), getHeight(), wells(), Prefs.saver(getContext()));
         if (bd != null) c.drawBitmap(bd, 0, 0, null); else c.drawColor(Ui.BG);
         long now = SystemClock.uptimeMillis();
@@ -209,7 +210,7 @@ public class RadioFaceView extends View {
         if (way != null && way.trail.nav.active()) guided(c, cx - gap - bw, by - bh, cx - gap, by + bh, way.trail.nav, keyDown == 1);
         else small(c, cx - gap - bw, by - bh, cx - gap, by + bh, "MAP", s != null && s.tracking, keyDown == 1);
         small(c, cx + gap, by - bh, cx + gap + bw, by + bh, "MENU", false, keyDown == 2);
-        if (linked) people(c, rx ? s.rxId : 0);               // last: a friend straight ahead passes over the clock
+        if (linked) people(c);               // last: a friend straight ahead passes over the clock
     }
 
     // ---- the ring: everyone in the group, round the edge of the watch
@@ -257,11 +258,13 @@ public class RadioFaceView extends View {
      * GPS can't tell which side they are on. Without a position a friend waits at the side. Full: right here. Ring: through a friend.
      * Ten fit; after that the last one counts the rest.
      */
-    private void people(Canvas c, int talking) {
+    private void arrange(int talking) {
         RadioService.Person[] ps = s.people;
         int n = Math.min(ps.length, 10), more = ps.length - n;
         int right = (n + 1) / 2, left = n / 2;
-        float[] at = new float[n], size = new float[n];
+        at = new float[n];
+        size = new float[n];
+        talker = talking;
         Integer[] order = new Integer[n];
         for (int i = 0; i < n; i++) {
             boolean r = i % 2 == 0;
@@ -280,6 +283,13 @@ public class RadioFaceView extends View {
             float gap = ((at[y] - at[x]) % 360 + 360) % 360, want = (float) Math.toDegrees((size[x] + size[y] + 0.012f) / 0.9f);
             if (gap < want && !(n == 2 && j == 1)) { at[x] -= (want - gap) / 2; at[y] += (want - gap) / 2; }
         }
+    }
+    private float[] at = {}, size = {};                      // where each friend's dot sits, in degrees, and how big
+    private int talker;
+
+    private void people(Canvas c) {
+        RadioService.Person[] ps = s.people;
+        int n = at.length, more = ps.length - n;
         if (!Float.isNaN(meetAt)) {
             double a = Math.toRadians(meetAt);
             Ui.diamond(c, p, cx + (float) Math.sin(a) * R * 0.945f, cy - (float) Math.cos(a) * R * 0.945f, R * 0.048f, Ui.ACCENT, Ui.T1);        // on the very rim: the clock stays readable
@@ -313,18 +323,19 @@ public class RadioFaceView extends View {
     }
     private float[] topDots = {};                            // where friends' dots near the top were last drawn
 
-    /** Each friend I can point at pulls the grid towards them, harder the closer they are. */
+    /** Every friend pulls the grid towards their dot, in their colour and in a way of their own. Closer pulls harder, whoever talks hardest. */
     private float[][] wells() {
-        if (s == null || s.people.length == 0 || Float.isNaN(heading)) return new float[0][];
-        List<float[]> l = new ArrayList<>();
-        for (RadioService.Person q : s.people) {
+        if (s == null || s.peers == 0 || at.length == 0) return new float[0][];
+        float[][] l = new float[Math.min(at.length, s.people.length > at.length ? at.length - 1 : at.length)][];
+        for (int i = 0; i < l.length; i++) {
+            RadioService.Person q = s.people[i];
             FriendDot d = dots.get(q.id);
-            if (d == null || !d.visible || l.size() == 6) continue;
-            double a = Math.toRadians(d.angle);
-            float near = Math.max(0, Math.min(1, d.scale - 1));
-            l.add(new float[]{(float) Math.sin(a) * 0.84f, (float) -Math.cos(a) * 0.84f, 0.30f + 0.16f * near, 0.62f + 0.24f * near, 0});
+            double a = Math.toRadians(at[i]);
+            float pull = Pull.strength(d != null && d.visible ? d.metres : Float.NaN, q.near, false, q.id == talker && talker != 0);
+            l[i] = new float[]{(float) Math.sin(a) * 0.82f, (float) -Math.cos(a) * 0.82f, (0.24f + 0.14f * pull) * Pull.reach(q.id), 0.88f * pull, Pull.twist(q.id) * (0.5f + pull),
+                    Float.intBitsToFloat(Ui.tint(Prefs.COLORS[Math.floorMod(q.color, Prefs.COLORS.length)]) & 0xFFFFFF)};
         }
-        return l.toArray(new float[0][]);
+        return l;
     }
 
     /** The map key while directions are on: the next turn, and how far. */

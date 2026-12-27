@@ -30,7 +30,7 @@ real topography behind. Buttons, rows and panels are the same rounded cap (`Key`
 
 ## Voice
 - Send (`MicChain`): 48 kHz, wind high-pass, RNNoise with 3.5 % of the untouched sound left in, a gate driven by its speech probability, SmoothVolume (levelling, no clipping), then `VoicePack`.
-- `VoicePack`: Opus 16 kHz at 20 kbit/s inside Note packets when every listener said CAN_OPUS in a hello and no Zello bridge is about; otherwise the 8 kHz ADPCM of 4.3.
+- `VoicePack`: Opus 16 kHz at 20 kbit/s inside Note packets when every listener said CAN_OPUS in a hello and no Zello bridge from before 4.15 is about; otherwise the 8 kHz ADPCM of 4.3.
 - If the native library won't load, or RNNoise needs over 6 ms per 10 ms, the 4.4 way is used (NoiseCut, 8 kHz). Receive: `Listen` (presence, gate, levelling, limiter), full watch volume.
 
 ## Find
@@ -120,3 +120,12 @@ real topography behind. Buttons, rows and panels are the same rounded cap (`Key`
 - S8 carries about an eighth of the data, so voice drops from 32 to 12 kbit/s (`SmallVoice`), in the middle of a call if need be. Every hello says whether that version can do it and whether one of its links needs it. One older version nearby and the group stays at S2 with the normal voice.
 - An extreme link never uses the quick call rhythm: one packet lasts too long for it.
 - The internet line opens as soon as a link goes long range, before a call gets stuck.
+
+## Everybody's own pull (4.15)
+- `Pull` works out a swirl, a reach and a strength for each friend from their id, so they look the same on every watch and phone. Closer pulls harder, whoever talks hardest.
+- The watch shows it in colour, and for friends whose direction isn't known too. It is still redrawn only when somebody has clearly moved.
+
+## Reach (4.15)
+- Range booster: a spare phone that passes everything on. It never rests its search, always listens and advertises in long range, plays nothing, shares no position, and never confirms a help call. Hellos carry BOOSTER, so nobody is warned when it goes out of range or waits for it at a meeting point.
+- For the first minute after losing somebody, long-range adverts go out four times a second instead of once, and the first half minute or so of listening is without breaks.
+- The Zello bridge translates between Opus and 8 kHz (`Bridge`), so the group keeps the good voice and extreme range. Its beacon has a second byte that says so; bridges without it still bring the old format.

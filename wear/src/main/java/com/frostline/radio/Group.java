@@ -90,7 +90,7 @@ final class Group {
         List<Integer> ids = new ArrayList<>();
         long recent = System.currentTimeMillis() - 180_000;
         for (RadioService.Friend f : s.friends()) if (f.id > 0 && (f.direct || f.time > recent)) ids.add(f.id);
-        return VoiceLib.OK && !s.zelloAbout() && small.allCan(ids);
+        return VoiceLib.OK && !s.oldBridge() && small.allCan(ids);
     }
     boolean smallVoice() { return small.needed(now()); }
     void extreme(boolean any) { if (small.mine(any) && s.linkedAny()) hello(0); }
@@ -136,14 +136,16 @@ final class Group {
     /** Can everybody who would hear this understand the new voice format? One older friend in range and it stays with the old one. */
     boolean everyoneHasOpus(int target) {
         if (!VoiceLib.OK) return false;
-        if (target != 0) return opus.contains(target) || mail.online(target);
-        if (s.zelloAbout()) return false;
+        if (target > 0) return opus.contains(target) || mail.online(target);
+        if (s.oldBridge()) return false;
         long recent = System.currentTimeMillis() - 180_000;
         int n = 0;
-        for (RadioService.Friend f : s.friends()) if (f.direct || f.time > recent) { if (!opus.contains(f.id) && !mail.online(f.id)) return false; n++; }
+        for (RadioService.Friend f : s.friends()) if (f.id > 0 && (f.direct || f.time > recent)) { if (!opus.contains(f.id) && !mail.online(f.id)) return false; n++; }
         return n > 0 || !s.linkedAny();                         // only the internet to talk over: everybody there has the new one
     }
 
+    /** A phone left somewhere to pass calls on, not a person. */
+    boolean helper(int id) { return watch.isHelper(id); }
     boolean isOut(int id) { return watch.isOut(id); }
 
     private void check() {
@@ -225,6 +227,7 @@ final class Group {
         switch (n.kind) {
             case Note.HELLO:
                 small.heard(from, n.value, now());
+                watch.helper(from, (n.value & Note.BOOSTER) != 0);
                 if ((n.value & Note.CAN_OPUS) != 0) opus.add(from); else opus.remove(from);
                 if ((n.value & Note.RADIO_LEAVING) != 0) watch.left(from);
                 else if ((n.value & Note.ANSWER_ME) != 0 && !internet) h.postDelayed(() -> { if (s.linkedAny()) hello(0); }, new Random().nextInt(1_500));
@@ -265,7 +268,7 @@ final class Group {
         Set<Integer> all = new HashSet<>();
         all.add(s.id());
         long recent = System.currentTimeMillis() - 10 * 60_000L;
-        for (RadioService.Friend f : s.friends()) if (f.id > 0 && f.time > recent) all.add(f.id);
+        for (RadioService.Friend f : s.friends()) if (f.id > 0 && f.time > recent && !watch.isHelper(f.id)) all.add(f.id);
         if (meet.finished(all)) tell("Meeting point", "Everyone's here");
     }
 

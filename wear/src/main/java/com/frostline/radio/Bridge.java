@@ -7,7 +7,9 @@ import android.os.SystemClock;
 
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
@@ -32,11 +34,18 @@ final class Bridge implements ZelloLink.Host {
     private int cur, curSeq;
     private long curAt;
     private final Adpcm dec = new Adpcm();
-    private final short[] pcm = new short[1024];
+    private final short[] pcm = new short[1024], low = new short[2048];
+    private final VoicePack.In ear = new VoicePack.In();
+    private Rate down = Rate.down(2);
     // voice coming in from Zello
     private volatile int inId, inTarget;
     private Adpcm enc = new Adpcm();
     private final byte[] adpcm = new byte[Adpcm.HEADER + 80];
+    private final Object mouth = new Object();
+    private VoicePack.Out out;                               // null: somebody about knows only the old format
+    private Rate up;
+    private final short[] gather = new short[640];
+    private int gathered;
 
     Bridge(RadioService r) {
         radio = r;
@@ -103,7 +112,7 @@ final class Bridge implements ZelloLink.Host {
         link = null;
         if (l != null) l.stop();
         zEnd();
-        synchronized (this) { cur = 0; }
+        synchronized (this) { cur = 0; ear.close(); }
     }
 
     private void tell() {
@@ -136,18 +145,26 @@ final class Bridge implements ZelloLink.Host {
             cur = origin;
             curSeq = s;
             curAt = now;
+            ear.begin();
+            down = Rate.down(2);
             l.voiceStart(only);
+        } else if (origin == cur && type == RadioService.T_NOTE) {            // the new voice: Zello wants 8 kHz
+            if ((short) (s - curSeq) <= 0) return;
+            curSeq = s;
+            curAt = now;
+            say(l, low, down.run(ear.pcm, 0, ear.unpack(b, off, len, true), low, 0));
         } else if (origin == cur && type == RadioService.T_AUDIO) {
             if ((short) (s - curSeq) <= 0) return;
             curSeq = s;
             curAt = now;
-            int n = dec.decodeFrame(b, off, len, pcm);
-            for (int i = 0; i < n; i += 160) l.voice(java.util.Arrays.copyOfRange(pcm, i, Math.min(n, i + 160)), Math.min(160, n - i));
+            say(l, pcm, dec.decodeFrame(b, off, len, pcm));
         } else if (origin == cur && type == RadioService.T_END) {
             cur = 0;
+            ear.close();
             l.voiceEnd();
         }
     }
+    private static void say(ZelloLink l, short[] s, int n) { for (int i = 0; i < n; i += 160) l.voice(java.util.Arrays.copyOfRange(s, i, Math.min(n, i + 160)), Math.min(160, n - i)); }
 
     void sendText(String t) { ZelloLink l = link; if (l != null) l.sendText(t); }
 
@@ -183,6 +200,14 @@ final class Bridge implements ZelloLink.Host {
             synchronized (this) { p = privateFrom.get(id); }
             target = p != null && SystemClock.elapsedRealtime() - p[1] < PRIVATE_MS ? (int) p[0] : radio.id();
         }
+        boolean good = radio.group.everyoneHasOpus(target);
+        synchronized (mouth) {
+            if (out != null) out.close();
+            out = good ? new VoicePack.Out(true) : null;
+            if (out != null && out.type != RadioService.T_NOTE) out = null;
+            up = Rate.up(2);
+            gathered = 0;
+        }
         enc = new Adpcm();
         inTarget = target;
         inId = id;
@@ -193,12 +218,33 @@ final class Bridge implements ZelloLink.Host {
 
     @Override public void zVoice(short[] s, int n) {
         int id = inId;
-        if (id != 0) radio.inject(RadioService.T_AUDIO, id, adpcm, enc.encodeFrame(s, n, adpcm), inTarget);
+        if (id == 0) return;
+        List<byte[]> ready = null;
+        synchronized (mouth) {
+            if (out != null) {
+                ready = new ArrayList<>();
+                short[] one = {0}, two = {0, 0};
+                for (int i = 0; i < n; i++) {
+                    one[0] = s[i];
+                    up.run(one, 0, 1, two, 0);
+                    gather[gathered++] = two[0];
+                    gather[gathered++] = two[1];
+                    if (gathered < gather.length) continue;
+                    gathered = 0;
+                    out.small(radio.group.smallVoice());
+                    int k = out.pack(gather);
+                    if (k > 0) ready.add(java.util.Arrays.copyOf(out.packet, k));
+                }
+            }
+        }
+        if (ready == null) radio.inject(RadioService.T_AUDIO, id, adpcm, enc.encodeFrame(s, n, adpcm), inTarget);
+        else for (byte[] b : ready) radio.inject(RadioService.T_NOTE, id, b, b.length, inTarget);
     }
 
     @Override public void zEnd() {
         int id = inId;
         inId = 0;
+        synchronized (mouth) { if (out != null) out.close(); out = null; }
         if (id != 0) radio.inject(RadioService.T_END, id, new byte[0], 0, inTarget);
     }
 

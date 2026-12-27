@@ -163,6 +163,10 @@ final class RadioTab implements SensorEventListener {
             p.edit().putInt("dataLimit", (PhoneRadio.data(a) + 1) % LIMITS.length).apply();       // the radio reads it by itself within 15 s
             a.build();
         });
+        a.item(set, "Range booster", "For a spare phone. Leave it plugged in, high up with a clear view. It passes everyone's calls on, plays nothing and shares no position. Keep this off on the phone you carry.", PhoneRadio.booster(a) ? "ON" : "OFF", v -> {
+            p.edit().putBoolean("booster", !PhoneRadio.booster(a)).apply();
+            again();
+        });
         a.item(set, "Noise remover", Cleaner.describe(p), null);
         int close = Store.sp(a).getInt("liftsClose", 0);
         a.item(set, "Lifts close", "Warns you, here and on your watch, in time for the last lift back", LastLift.time(close).toUpperCase(Locale.ROOT), v -> {

@@ -73,12 +73,12 @@ public final class LongRange {
 
     /** Runs beside the normal advertising, only while someone is missing. data: the existing service data. */
     @SuppressWarnings("MissingPermission")
-    public static boolean advertise(BluetoothLeAdvertiser adv, AdvertiseData data, AdvertisingSetCallback cb) {
+    public static boolean advertise(BluetoothLeAdvertiser adv, AdvertiseData data, AdvertisingSetCallback cb, boolean quick) {
         try {
             adv.startAdvertisingSet(new AdvertisingSetParameters.Builder()
                     .setLegacyMode(false).setConnectable(true).setScannable(false)
                     .setPrimaryPhy(BluetoothDevice.PHY_LE_CODED).setSecondaryPhy(BluetoothDevice.PHY_LE_CODED)
-                    .setInterval(AdvertisingSetParameters.INTERVAL_HIGH)
+                    .setInterval(quick ? AdvertisingSetParameters.INTERVAL_MEDIUM : AdvertisingSetParameters.INTERVAL_HIGH)       // four calls a second, or one
                     .setTxPowerLevel(AdvertisingSetParameters.TX_POWER_HIGH).build(), data, null, null, null, cb);
             return true;
         } catch (RuntimeException e) { return false; }

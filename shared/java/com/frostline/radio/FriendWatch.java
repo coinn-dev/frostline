@@ -31,7 +31,7 @@ public final class FriendWatch {
     private static final class Fix { double lat, lon, alt; long at; }
     private static final class Rider {
         String name = "Friend"; long heard = -1, dropped = -1, behindTold = -REMIND_MS, liftTold = -REMIND_MS, together = -1;
-        boolean direct, weak, out, reunion, linked, speaks;
+        boolean direct, weak, out, reunion, linked, speaks, helper;
         long failing = -1;                                   // when a call to or from them last got stuck
         final ArrayDeque<Fix> trail = new ArrayDeque<>();
         Fix last() { return trail.peekLast(); }
@@ -66,16 +66,19 @@ public final class FriendWatch {
     public synchronized boolean anyoneSlipping(long now) {
         for (Rider r : friends.values()) {
             if (r.failing >= 0 && now - r.failing > 30_000) r.failing = -1;
-            if (r.failing >= 0 || !r.linked && r.dropped >= 0) return true;
+            if (!r.helper && (r.failing >= 0 || !r.linked && r.dropped >= 0)) return true;
         }
         return false;
     }
-    public synchronized boolean anyoneOut() { for (Rider r : friends.values()) if (r.out) return true; return false; }
+    public synchronized boolean anyoneOut() { for (Rider r : friends.values()) if (r.out && !r.helper) return true; return false; }
+    /** A phone left somewhere to pass calls on. It isn't a person: nobody needs to hear that it is out of range, or wait for it. */
+    public synchronized void helper(int id, boolean is) { rider(id).helper = is; }
+    public synchronized boolean isHelper(int id) { Rider r = friends.get(id); return r != null && r.helper; }
 
     /** Is every friend I know of on a direct link? Somebody reached through a friend still needs to hear from me. */
     public synchronized boolean allLinked() {
         int n = 0;
-        for (Rider r : friends.values()) { if (r.heard < 0) continue; if (!r.linked || r.out) return false; n++; }
+        for (Rider r : friends.values()) { if (r.heard < 0 || r.helper) continue; if (!r.linked || r.out) return false; n++; }
         return n > 0;
     }
 
@@ -108,7 +111,7 @@ public final class FriendWatch {
     public synchronized List<Event> check(String liftHere, float heading, long now) {
         List<Event> out = new ArrayList<>();
         List<Integer> gone = new ArrayList<>(), back = new ArrayList<>();
-        int here = 0;
+        int here = 0, people = 0;
         for (Map.Entry<Integer, Rider> e : friends.entrySet()) {
             Rider r = e.getValue();
             if (r.heard < 0) continue;
@@ -116,12 +119,12 @@ public final class FriendWatch {
             if (lost && !r.out) gone.add(e.getKey());
             if (!lost && r.out) back.add(e.getKey());
             r.out = lost;
-            if (!lost) here++;
+            if (r.helper) { gone.remove(e.getKey()); back.remove(e.getKey()); } else { people++; if (!lost) here++; }
         }
-        boolean nobody = here == 0 && !friends.isEmpty();
+        boolean nobody = here == 0 && people > 0;
         if (nobody && !alone && !gone.isEmpty()) {
             alone = true; // one buzz, not one per friend
-            out.add(new Event(What.YOU_ARE_OUT_OF_RANGE, 0, friends.size() == 1
+            out.add(new Event(What.YOU_ARE_OUT_OF_RANGE, 0, people == 1
                     ? "Out of range of " + first().name + lastSeen(first(), heading, now)
                     : "You're out of range of everyone"));
         } else {
@@ -132,7 +135,7 @@ public final class FriendWatch {
 
         for (Map.Entry<Integer, Rider> e : friends.entrySet()) {
             Rider r = e.getValue();
-            if (r.last() == null || me.last() == null) continue;
+            if (r.helper || r.last() == null || me.last() == null) continue;
             double apart = Geo.metres(me.last().lat, me.last().lon, r.last().lat, r.last().lon);
             boolean fresh = now - r.last().at < 75_000;
             // Met up after at least 3 minutes apart: worth one nudge, once we have both stopped here.
@@ -155,7 +158,7 @@ public final class FriendWatch {
         return out;
     }
 
-    private Rider first() { return friends.values().iterator().next(); }
+    private Rider first() { for (Rider r : friends.values()) if (!r.helper && r.heard >= 0) return r; return friends.values().iterator().next(); }
     private Rider rider(int id) {
         Rider r = friends.get(id);
         if (r == null) friends.put(id, r = new Rider());
@@ -189,7 +192,7 @@ public final class FriendWatch {
         int moving = 0, all = 0;
         for (Map.Entry<Integer, Rider> e : friends.entrySet()) {
             Rider r = e.getValue();
-            if (e.getKey() == except || r.out || r.last() == null) continue;
+            if (e.getKey() == except || r.helper || r.out || r.last() == null) continue;
             all++;
             if (moved(r, now) > 100) moving++;
         }

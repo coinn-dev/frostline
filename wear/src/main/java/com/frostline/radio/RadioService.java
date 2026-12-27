@@ -756,10 +756,19 @@ public class RadioService extends Service implements Tracker.Sink {
             advertiser.startAdvertising(settings, ad, advCb);
             advertising = true;
         } catch (RuntimeException ignored) { }
-        if (seekFar()) farAdv = LongRange.advertise(advertiser, ad, farCb);
+        if (seekFar()) {
+            boolean quick = justLost();
+            farAdv = LongRange.advertise(advertiser, ad, farCb, quick);
+            if (quick) later(easeOff, 60_000);
+        }
     }
 
     private boolean farAdv;
+    private long lostAt = -600_000;
+    /** The first minute after losing somebody they are still close to the edge: call often and listen all the time. */
+    private boolean justLost() { return lostWithin(59_000); }
+    private boolean lostWithin(long ms) { return SystemClock.elapsedRealtime() - lostAt < ms && !Prefs.saver(this); }
+    private final Runnable easeOff = () -> { if (running && farAdv && server != null) { stopAdv(); startAdv(server.getPsm(), true); } };
     private final android.bluetooth.le.AdvertisingSetCallback farCb = new android.bluetooth.le.AdvertisingSetCallback() { };
 
     /** Somebody I know is missing: call and listen in the long-range mode too. It costs more, so never otherwise. */
@@ -785,7 +794,7 @@ public class RadioService extends Service implements Tracker.Sink {
                 .setServiceData(new ParcelUuid(SVC_UUID), new byte[]{air()}, new byte[]{(byte) 0xFF})
                 .build());
         ScanSettings.Builder sb = new ScanSettings.Builder()
-                .setScanMode(lowPower ? ScanSettings.SCAN_MODE_LOW_POWER : ScanSettings.SCAN_MODE_BALANCED);
+                .setScanMode(seekFar() && lostWithin(40_000) ? ScanSettings.SCAN_MODE_LOW_LATENCY : lowPower ? ScanSettings.SCAN_MODE_LOW_POWER : ScanSettings.SCAN_MODE_BALANCED);
         // linked friends keep advertising: let the Bluetooth chip report each once instead of waking us for every one
         if (!peers.isEmpty() && adapter.isOffloadedFilteringSupported()) sb.setCallbackType(ScanSettings.CALLBACK_TYPE_FIRST_MATCH);
         if (seekFar()) LongRange.listen(sb);
@@ -1038,7 +1047,7 @@ public class RadioService extends Service implements Tracker.Sink {
         if (!linkedTo(p.id)) {
             Friend f = friends.get(p.id);
             if (f != null) f.direct = false;
-            if (running && !p.quiet) group.lost(p.id);
+            if (running && !p.quiet) { if (!group.helper(p.id)) lostAt = SystemClock.elapsedRealtime(); group.lost(p.id); }
         }
         if (!running) return;
         if (peers.isEmpty()) {
@@ -1095,7 +1104,7 @@ public class RadioService extends Service implements Tracker.Sink {
         if (type == T_START) voiceRadio(true); else if (type == T_END) voiceRadio(false);
         byte[] f = pack(type, payload, MESH_HDR);
         sendAll(f, null, type == T_AUDIO || type == T_NOTE && VoicePack.isVoice(body, 0, len));
-        if (type <= T_END) bridge.mesh(type, myId, s, target, body, 0, len);
+        if (type <= T_END || type == T_NOTE && VoicePack.isVoice(body, 0, len)) bridge.mesh(type, myId, s, target, body, 0, len);
         if (goesFar(type, body, 0, len)) group.say(unframe(f));
     }
 
@@ -1250,7 +1259,7 @@ public class RadioService extends Service implements Tracker.Sink {
 
     void bridgeBeacon(boolean online) {
         if (peers.isEmpty()) return;
-        try { io.execute(() -> originate(T_BRIDGE, new byte[]{(byte) (online ? 1 : 0)}, 1)); }
+        try { io.execute(() -> originate(T_BRIDGE, new byte[]{(byte) (online ? 1 : 0), 1}, 2)); }
         catch (java.util.concurrent.RejectedExecutionException ignored) { }
     }
 
@@ -1267,7 +1276,7 @@ public class RadioService extends Service implements Tracker.Sink {
         byte[] payload = new byte[MESH_HDR + len];
         ByteBuffer.wrap(payload).putInt(origin).putShort((short) s).put((byte) TTL).putInt(target);
         System.arraycopy(body, 0, payload, MESH_HDR, len);
-        if (target != myId) sendAll(pack(type, payload, MESH_HDR), null, type == T_AUDIO);
+        if (target != myId) sendAll(pack(type, payload, MESH_HDR), null, type == T_AUDIO || type == T_NOTE);
         deliver(type, origin, s, target, 1, payload, payload.length, injectPcm);
     }
 
@@ -1357,7 +1366,7 @@ public class RadioService extends Service implements Tracker.Sink {
     /** A packet seen for the first time, whether from Bluetooth or from Zello. */
     private void deliver(int type, int origin, int s, int target, int hops, byte[] buf, int len, short[] pcm) {
         int bodyOff = MESH_HDR, bodyLen = len - MESH_HDR;
-        if (type <= T_END) bridge.mesh(type, origin, s, target, buf, bodyOff, bodyLen);
+        if (type <= T_END || type == T_NOTE && VoicePack.isVoice(buf, bodyOff, bodyLen)) bridge.mesh(type, origin, s, target, buf, bodyOff, bodyLen);
         boolean forMe = target == 0 || target == myId;   // private calls for others: relay only, never play
         switch (type) {
             case T_START: {
@@ -1412,7 +1421,7 @@ public class RadioService extends Service implements Tracker.Sink {
             }
             case T_BRIDGE:
                 if (bodyLen > 0) bridge.heard(origin, buf[bodyOff] == 1);
-                if (bodyLen > 0 && buf[bodyOff] == 1) bridgeSeen = SystemClock.elapsedRealtime();
+                if (bodyLen > 0 && buf[bodyOff] == 1 && (bodyLen < 2 || buf[bodyOff + 1] != 1)) bridgeSeen = SystemClock.elapsedRealtime();
                 break;
             case T_FIND:
                 if (target == myId) { boolean glance = bodyLen > 0 && buf[bodyOff] == 2, brief = glance && bodyLen > 1; main.post(() -> onFind(origin, glance, brief)); }
@@ -1780,12 +1789,8 @@ public class RadioService extends Service implements Tracker.Sink {
     private volatile int talkNo;                            // which press this is
     private volatile long bridgeSeen = -60_000;             // when a Zello bridge last spoke up
 
-    /** Zello only gets the old format, so the new one waits until no bridge is about. */
-    boolean zelloAbout() {
-        if (bridge.wanted() || SystemClock.elapsedRealtime() - bridgeSeen < 30_000) return true;
-        for (Friend f : friends.values()) if (f.id < 0 && System.currentTimeMillis() - f.time < HEARD_MS) return true;
-        return false;
-    }
+    /** Is a bridge from before 4.15 about? It passes only the old voice format on to Zello. Newer ones translate. */
+    boolean oldBridge() { return SystemClock.elapsedRealtime() - bridgeSeen < 50_000; }
 
     private void txLoop() {
         if (!VoiceLib.OK || Prefs.get(this, Prefs.AI_SLOW) == 1 || !txNatural()) txPlain();

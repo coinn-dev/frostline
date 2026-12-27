@@ -20,15 +20,15 @@ import java.util.function.IntConsumer;
 
 /**
  * The watch's gravity grid, large, and with a job. You are in the middle, up is where the phone points. Every friend sits in
- * their real direction, nearer when they are nearer, and pulls the grid towards them in their colour. Whoever talks pulls
- * hardest, and the grid ripples round them. It moves only while something moves.
+ * their real direction, nearer when they are nearer, and pulls the grid in their colour and in a way of their own (Pull).
+ * Closer pulls harder, whoever talks hardest, and the grid ripples round them. It moves only while something moves.
  */
 @SuppressLint("ViewConstructor")
 final class GridStage extends View {
     static final class Mark { int id, colour; String name, far; float bearing, metres; boolean out, talking; }        // bearing NaN: direction unknown
 
     private static final class Body {
-        Mark m; float x, y, tx, ty, pull, tpull; boolean fresh = true;
+        Mark m; float x, y, tx, ty, pull, tpull, twist, wide; boolean fresh = true;
     }
 
     private final PhoneActivity a;
@@ -69,7 +69,9 @@ final class GridStage extends View {
             here.add(m.id);
             Body b = bodies.computeIfAbsent(m.id, k -> new Body());
             b.m = m;
-            b.tpull = m.out ? 0.22f : m.talking ? 1 : 0.62f;
+            b.tpull = Pull.strength(Float.isNaN(m.bearing) ? Float.NaN : m.metres, true, m.out, m.talking);
+            b.twist = Pull.twist(m.id);
+            b.wide = Pull.reach(m.id);
             hearing |= m.talking;
         }
         bodies.keySet().retainAll(here);
@@ -169,8 +171,8 @@ final class GridStage extends View {
         for (int i = -1; i < order.size(); i++) {
             Body b = i < 0 ? null : order.get(i);
             float mx = b == null ? cx() : b.x, my = b == null ? cy() : b.y, s = b == null ? me : b.pull, dx = x - mx, dy = y - my, d2 = dx * dx + dy * dy;
-            float w = q * (0.75f + 0.45f * s), e = (float) Math.exp(-d2 / (2 * w * w));
-            float in = 0.74f * s * e, twist = 0.34f * s * e;
+            float w = q * (0.75f + 0.45f * s) * (b == null ? 1 : b.wide), e = (float) Math.exp(-d2 / (2 * w * w));
+            float in = 0.74f * s * e, twist = (b == null ? 0.34f : b.twist * 1.25f) * s * e;
             if (b == null ? onAir : b.m.talking) {                                   // rings running outwards
                 float d = (float) Math.sqrt(d2), f = (float) Math.exp(-d / (150 * dp));
                 in += 0.10f * f * (float) Math.sin(d / (15 * dp) - time * 7) * Math.min(1, d / (40 * dp));

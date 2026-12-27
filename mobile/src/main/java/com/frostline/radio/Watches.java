@@ -132,7 +132,7 @@ final class Watches {
 
     void stop() {
         running = false;
-        wake.cancel(again); wake.cancel(rest); wake.cancel(glance); wake.cancel(rssi); h.removeCallbacks(rssi);
+        wake.cancel(again); wake.cancel(rest); wake.cancel(glance); wake.cancel(ease); wake.cancel(rssi); h.removeCallbacks(rssi);
         quiet();
         for (Peer p : new ArrayList<>(peers)) { p.close(); drop(p); }
         peers.clear(); calling.clear(); avoid.clear();
@@ -151,10 +151,15 @@ final class Watches {
     }
     private static final long LOOK_MS = 6_000;
 
+    /** Listening all the time finds a friend at the edge soonest, but only the first half minute is worth it. */
+    private final Runnable ease = () -> { if (running && scanning) scan(true, true); };
+    /** A spare phone, plugged in, that passes calls on: never rests, except while the radio carries a voice. */
+    volatile boolean booster;
     private final Runnable rest = this::restNow, glance = this::look;
 
     private void restNow() {
         if (!running) return;
+        if (booster) { if (!talking && !scanning && peers.size() < MAX) scan(true, false); wake.later(rest, 60_000); return; }
         long every = lookEvery(!peers.isEmpty(), looks++, now() - aloneSince);
         if (every == 0) { wake.later(rest, 60_000); return; }
         scan(false, false);
@@ -174,7 +179,7 @@ final class Watches {
             if (scanning) s.stopScan(found);
             scanning = false;
             if (!on) return;
-            ScanSettings.Builder how = new ScanSettings.Builder().setScanMode(sharp ? ScanSettings.SCAN_MODE_BALANCED : ScanSettings.SCAN_MODE_LOW_POWER);
+            ScanSettings.Builder how = new ScanSettings.Builder().setScanMode(seekFar() && hard && searchHardUntil - now() > 95_000 ? ScanSettings.SCAN_MODE_LOW_LATENCY : sharp ? ScanSettings.SCAN_MODE_BALANCED : ScanSettings.SCAN_MODE_LOW_POWER);
             if (seekFar()) LongRange.listen(how);
             s.startScan(Collections.singletonList(new ScanFilter.Builder().setServiceData(new ParcelUuid(Proto.SERVICE), new byte[]{channel}, new byte[]{-1}).build()),
                     how.build(), found);
@@ -204,13 +209,15 @@ final class Watches {
                     .setAdvertiseMode(hard ? AdvertiseSettings.ADVERTISE_MODE_BALANCED : AdvertiseSettings.ADVERTISE_MODE_LOW_POWER)
                     .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_HIGH).setConnectable(true).setTimeout(0).build(),
                     ad, advertised);
-            if (advertiser != null && seekFar()) farAdv = LongRange.advertise(advertiser, ad, farCb);
+            if (advertiser != null && seekFar()) farAdv = LongRange.advertise(advertiser, ad, farCb, hard || booster);
             scan(true, hard);
             say(null);
             // Android stops scans that run too long and blocks apps that restart them often, so refresh gently.
             wake.later(again, hard ? Math.max(30_000, searchHardUntil - now()) : 20 * 60_000L);
             if (!hard) wake.later(rest, peers.isEmpty() ? 60_000 : LOOK_MS);
             else if (!peers.isEmpty()) wake.later(rest, 30_000);
+            wake.cancel(ease);
+            if (hard && seekFar()) wake.later(ease, 26_000);
         } catch (IOException | RuntimeException e) {
             say("Bluetooth is busy, retrying");
             wake.later(again, 8_000);
@@ -350,11 +357,11 @@ final class Watches {
     boolean anyLong() { for (Peer p : peers) if (p.far.level() != LongRange.NORMAL) return true; return false; }
     private boolean farAdv;
     private final android.bluetooth.le.AdvertisingSetCallback farCb = new android.bluetooth.le.AdvertisingSetCallback() { };
-    private boolean seekFar() { return LongRange.supported(adapter) && missing.getAsBoolean(); }
+    private boolean seekFar() { return LongRange.supported(adapter) && (booster || missing.getAsBoolean()); }
 
     private boolean talking;
     /** Somebody talks: quick links. Otherwise calm ones, which is what saves the watches' batteries. */
-    void talking(boolean on) { talking = on; for (Peer p : peers) p.rhythm.set(p.gatt, on, peers.size() <= 3, p.far.level() == LongRange.EXTREME); }
+    void talking(boolean on) { talking = on; if (booster && running && peers.size() < MAX && on == scanning) scan(!on, false); for (Peer p : peers) p.rhythm.set(p.gatt, on, peers.size() <= 3, p.far.level() == LongRange.EXTREME); }
 
     private final Runnable rssi = new Runnable() {
         @Override public void run() {
