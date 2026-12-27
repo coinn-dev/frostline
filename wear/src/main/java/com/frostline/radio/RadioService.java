@@ -635,7 +635,7 @@ public class RadioService extends Service implements Tracker.Sink {
             server = ss;
             new Thread(() -> {
                 while (true) {
-                    try { onLink(ss.accept(), 0, false); } catch (IOException e) { return; }
+                    try { onLink(ss.accept(), 0, false, false); } catch (IOException e) { return; }
                 }
             }, "accept").start();
         }
@@ -756,9 +756,17 @@ public class RadioService extends Service implements Tracker.Sink {
             advertiser.startAdvertising(settings, ad, advCb);
             advertising = true;
         } catch (RuntimeException ignored) { }
+        if (seekFar()) farAdv = LongRange.advertise(advertiser, ad, farCb);
     }
 
+    private boolean farAdv;
+    private final android.bluetooth.le.AdvertisingSetCallback farCb = new android.bluetooth.le.AdvertisingSetCallback() { };
+
+    /** Somebody I know is missing: call and listen in the long-range mode too. It costs more, so never otherwise. */
+    private boolean seekFar() { return LongRange.supported(adapter) && (group.missing() || peers.isEmpty() && linkedAt != 0); }
+
     private void stopAdv() {
+        if (farAdv) { LongRange.hush(advertiser, farCb); farAdv = false; }
         if (advertising && advertiser != null) {
             try { advertiser.stopAdvertising(advCb); } catch (RuntimeException ignored) { }
         }
@@ -780,6 +788,7 @@ public class RadioService extends Service implements Tracker.Sink {
                 .setScanMode(lowPower ? ScanSettings.SCAN_MODE_LOW_POWER : ScanSettings.SCAN_MODE_BALANCED);
         // linked friends keep advertising: let the Bluetooth chip report each once instead of waking us for every one
         if (!peers.isEmpty() && adapter.isOffloadedFilteringSupported()) sb.setCallbackType(ScanSettings.CALLBACK_TYPE_FIRST_MATCH);
+        if (seekFar()) LongRange.listen(sb);
         ScanSettings settings = sb.build();
         try {
             scanner.startScan(filters, settings, scanCb);
@@ -825,13 +834,16 @@ public class RadioService extends Service implements Tracker.Sink {
         stopScan();
         final boolean wasLinked = !peers.isEmpty();
         final BluetoothDevice dev = r.getDevice();
+        final boolean longWay = !r.isLegacy() && r.getPrimaryPhy() == BluetoothDevice.PHY_LE_CODED;
         new Thread(() -> {
+            android.bluetooth.BluetoothGatt hold = longWay ? LongRange.reach(this, dev) : null;
             try {
                 BluetoothSocket s = dev.createInsecureL2capChannel(psm);
                 s.connect();
-                onLink(s, peerId, true);
+                onLink(s, peerId, true, hold != null);
             } catch (IOException | SecurityException ignored) {
             } finally {
+                if (hold != null) try { hold.close(); } catch (RuntimeException ignored) { }
                 connecting.remove(peerId);
                 main.post(() -> {
                     if (!running) return;
@@ -844,15 +856,17 @@ public class RadioService extends Service implements Tracker.Sink {
 
     // ================================================================ links
 
-    private void onLink(BluetoothSocket s, int knownId, boolean mine) {
+    private void onLink(BluetoothSocket s, int knownId, boolean mine, boolean longWay) {
         OutputStream o;
         try { o = s.getOutputStream(); } catch (IOException e) { closeQuietly(s); return; }
         final Peer p = new Peer(s, o, mine);
+        if (longWay) p.far.born();
         synchronized (peers) {
             if (!running || peers.size() >= MAX_LINKS) { closeQuietly(s); return; }
             p.id = knownId;
             peers.add(p);
         }
+        p.box.stuck = () -> stuck(p);
         p.box.put(pack(T_HELLO, hello(), 0), false);
         p.box.start();
         new Thread(() -> readLoop(p), "rx").start();
@@ -953,7 +967,8 @@ public class RadioService extends Service implements Tracker.Sink {
                     if (status != android.bluetooth.BluetoothGatt.GATT_SUCCESS) return;
                     main.post(() -> {
                         if (p.pace != g) return;
-                        if (LongRange.supported(adapter)) p.far.signal(g, rssi, true, false);
+                        p.far.signal(g, rssi, LongRange.supported(adapter), false);
+                        if (p.far.slipping()) later(measureAgain, slips++ < 30 ? 2_000 : 15_000); else slips = 0;
                         p.rhythm.signal(rssi);
                         p.rhythm.set(g, voiceOn, peers.size() <= 3);
                     });
@@ -964,11 +979,24 @@ public class RadioService extends Service implements Tracker.Sink {
     }
 
     private long measuredAt;
+    private int slips;                                       // readings in a row with a weak link
+    private final Runnable measureAgain = () -> { measuredAt = 0; measure(); };
+    /** Every link I measure is comfortably strong. */
+    boolean strong() { for (Peer p : peers) if (!p.far.strong()) return false; return true; }
+
+    /** A call to or from this friend has been stuck for half a second. Any thread. */
+    private void stuck(Peer p) {
+        main.post(() -> {
+            if (!running || !peers.contains(p)) return;
+            p.far.stuck(p.pace, LongRange.supported(adapter));
+            group.stuck(p.id);
+        });
+    }
 
     /** How strong are the links I made? Asked when something arrived anyway, so it never wakes the watch. Main thread. */
     void measure() {
         long now = SystemClock.elapsedRealtime();
-        if (now - measuredAt < 15_000) return;
+        if (measuredAt != 0 && now - measuredAt < 15_000) return;
         measuredAt = now;
         for (Peer p : peers) { android.bluetooth.BluetoothGatt g = p.pace; if (g != null) try { g.readRemoteRssi(); } catch (RuntimeException ignored) { } }
     }
@@ -1434,6 +1462,7 @@ public class RadioService extends Service implements Tracker.Sink {
     private final Runnable rxWatchdog = new Runnable() {
         @Override public void run() {
             if (!rx) return;
+            if (SystemClock.uptimeMillis() - lastRxAt > 500) for (Peer p : peers) if (p.id == rxId) stuck(p);
             if (SystemClock.uptimeMillis() - lastRxAt > RX_TIMEOUT_MS) { io.execute(() -> endRx(false)); return; }
             main.postDelayed(this, 1000);
         }

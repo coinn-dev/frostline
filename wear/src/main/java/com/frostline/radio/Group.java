@@ -66,7 +66,7 @@ final class Group {
         shareDay(false);
         boolean apart = apart();
         mail.tick(apart, Prefs.get(s, Prefs.DATA), s.helping);
-        s.later(tick, (apart || s.helping) && Prefs.get(s, Prefs.DATA) != 0 && !Prefs.code(s).isEmpty() ? 60_000 : deep ? FriendWatch.DEEP_TICK_MS : FriendWatch.HELLO_EVERY_MS);
+        s.later(tick, (apart || s.helping) && Prefs.get(s, Prefs.DATA) != 0 && !Prefs.code(s).isEmpty() ? 60_000 : deep && s.strong() ? FriendWatch.DEEP_TICK_MS : deep ? 60_000 : FriendWatch.HELLO_EVERY_MS);
     }
 
     private long linkedAt, checkedAt;
@@ -77,7 +77,11 @@ final class Group {
                 && !s.trail.closing() && meet.active(now()) == null && !mail.someoneFar();
     }
 
-    private boolean apart() { return watch.anyoneOut() || mail.someoneFar() || !s.linkedAny() && now() - startedAt > 60_000; }
+    /** Nothing got through for half a second: get the internet ready now, not after they are gone. */
+    void stuck(int id) { watch.stuck(id, now()); again(); }
+    boolean missing() { return watch.anyoneOut() || watch.anyoneSlipping(now()); }
+
+    private boolean apart() { return watch.anyoneOut() || watch.anyoneSlipping(now()) || mail.someoneFar() || !s.linkedAny() && now() - startedAt > 60_000; }
 
     private void hello(int flags) { s.sendNote(Note.hello(id(), flags | (VoiceLib.OK ? Note.CAN_OPUS : 0)), 0); lastSaid = now(); }
 
@@ -96,9 +100,10 @@ final class Group {
     void lost(int id) {
         watch.linkLost(id, now());
         if (s.linkedAny()) hello(Note.ANSWER_ME);           // still there, through somebody else?
+        s.later(slipped, 1_000);                            // a second to come back by itself, then every other way at once
         s.later(look, 20_500);
     }
-    private final Runnable look = this::check;
+    private final Runnable look = this::check, slipped = () -> { if (missing()) again(); };
 
     void place(int id, String name, double lat, double lon, double alt, int kmh) {
         watch.heard(id, name, false, now());

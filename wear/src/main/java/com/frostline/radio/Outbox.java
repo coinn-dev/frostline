@@ -9,20 +9,24 @@ import java.util.ArrayDeque;
  * thread, and if it falls more than a second behind, the oldest voice is dropped, never the start or end of a call.
  */
 final class Outbox {
-    private static final int VOICE_MAX = 25;                    // packets of 40 ms
+    static final int VOICE_MAX = 25;                            // packets of 40 ms
+    static final long STUCK_MS = 500;
     private final OutputStream out;
     private final Runnable broken;
-    private static final class Item { final byte[] f; final boolean voice; Item(byte[] f, boolean v) { this.f = f; voice = v; } }
+    private static final class Item { final long at = System.nanoTime() / 1_000_000; final byte[] f; final boolean voice; Item(byte[] f, boolean v) { this.f = f; voice = v; } }
     private final ArrayDeque<Item> q = new ArrayDeque<>();
     private int voice;
     private boolean running, stop, busy;
     volatile int dropped;
+    volatile Runnable stuck;                                    // half a second of voice hasn't got through
+    private long stuckAt = Long.MIN_VALUE / 2;
 
     Outbox(OutputStream out, Runnable broken) { this.out = out; this.broken = broken; }
 
     synchronized void start() { if (!running) { running = true; new Thread(this::run, "out").start(); } }
 
     void put(byte[] f, boolean isVoice) {
+        boolean late = false;
         synchronized (this) {
             if (stop) return;
             if (running) {
@@ -31,9 +35,12 @@ final class Outbox {
                 }
                 q.add(new Item(f, isVoice));
                 notifyAll();
-                return;
+                long now = System.nanoTime() / 1_000_000;
+                if (isVoice && now - q.peek().at >= STUCK_MS && now - stuckAt > 5_000) { stuckAt = now; late = true; }
+                if (!late) return;
             }
         }
+        if (late) { Runnable r = stuck; if (r != null) r.run(); return; }
         write(f);
     }
 

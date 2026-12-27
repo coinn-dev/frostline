@@ -114,6 +114,7 @@ public final class PhoneRadio extends Service {
             BluetoothManager bm = getSystemService(BluetoothManager.class);
             BluetoothAdapter a = bm == null ? null : bm.getAdapter();
             if (a != null) watches = new Watches(this, a, me, h, wake, links);
+            if (watches != null) watches.missing = () -> watch.anyoneOut() || watch.anyoneSlipping(now()) || watches.count() == 0 && linkedAt != 0;
             wifi = new WifiAir(this, h, f -> core.received(wifiLink, f));
             mail = new Mail(this, h, p, this::seen, f -> core.received(netLink, f), f -> h.post(() -> core.received(netLink, f)), id -> watch.near(id), () -> h.post(this::show));
             restart();
@@ -242,14 +243,17 @@ public final class PhoneRadio extends Service {
             watch.linkLost(p.id, now());
             sayHello(Note.ANSWER_ME);                      // still there, through somebody else?
             wake.later(gone, 20_500);
+            wake.later(slipped, 1_000);                      // a second to come back by itself, then every other way at once
             show();
         }
         @Override public void packet(Watches.Peer p, byte[] b) { core.received(p, b); }
         @Override public void signal(Watches.Peer p, int rssi) { watch.signal(p.id, rssi); }
         @Override public void status() { show(); }
+        @Override public void stuck(Watches.Peer p) { watch.stuck(p.id, now()); tick.run(); }
     };
 
-    private final Runnable gone = this::events;
+    private final Runnable gone = this::events, slipped = this::slipping;
+    private void slipping() { if (watch.anyoneSlipping(now())) tick.run(); }
 
     private Friend friend(int id, String name) {
         synchronized (friends) {
@@ -433,7 +437,7 @@ public final class PhoneRadio extends Service {
         return n > 0 || watches == null || watches.count() == 0;     // only the internet to talk over: everybody there has the new one
     }
     private final Runnable silence = new Runnable() {
-        @Override public void run() { if (talker == 0) return; if (now() - voiceAt > 2_000) { hush(); show(); } else h.postDelayed(this, 500); }
+        @Override public void run() { if (talker == 0) return; if (now() - voiceAt > 500) { Watches.Peer p = watches == null ? null : watches.linkTo(talker); if (p != null) watches.stuck(p); } if (now() - voiceAt > 2_000) { hush(); show(); } else h.postDelayed(this, 500); }
     };
     private final Runnable calm = () -> { if (talker == 0 && mic == null && watches != null) watches.talking(false); };
     private void hush() {
@@ -589,7 +593,7 @@ public final class PhoneRadio extends Service {
     /** The first ten minutes after losing somebody all the time, then one minute in four. By the clock, so two phones are on together. */
     static boolean wifiTime(long apartMs, boolean lively, long clock) { return apartMs >= 0 && (apartMs < 600_000 || lively || clock / 60_000 % 4 == 0); }
 
-    private boolean apart() { return watch.anyoneOut() || mail.someoneFar() || (watches == null || watches.count() == 0) && now() - startedAt > 60_000; }
+    private boolean apart() { return watch.anyoneOut() || watch.anyoneSlipping(now()) || mail.someoneFar() || (watches == null || watches.count() == 0) && now() - startedAt > 60_000; }
 
     private void events() {
         for (FriendWatch.Event e : watch.check(null, heading, now())) {

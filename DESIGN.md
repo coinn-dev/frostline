@@ -108,3 +108,9 @@ real topography behind. Buttons, rows and panels are the same rounded cap (`Key`
 - No hellos every two minutes: Bluetooth itself says when a link goes. One every ten minutes is kept to be safe. Timers every 5 min, looks for new people every 15.
 - The phone's GPS drops to every 3 min, enough for "last seen here". Somebody looking brings it back at once.
 - Not while recording a day, following directions, meeting up, calling for help, with somebody missing or reached through a friend, or in the last two hours before the lifts close.
+
+## Slipping away (4.13)
+- In a call, voice that waits half a second to leave, or half a second of silence from the talker, counts as stuck: the link goes long range and the internet and Wi-Fi links open at once, while Bluetooth is still trying. Calls then go both ways; copies are dropped as always.
+- Changing to long range needs a working link, so a weakening one is measured every 2 s and changes below -80 dBm, or when it falls 7 dB between readings.
+- A dropped link has one second to come back before the other ways open. People are still only told after 20 s.
+- While somebody is missing, both apps also call and listen in Bluetooth's long-range mode (coded PHY), if the hardware has it.

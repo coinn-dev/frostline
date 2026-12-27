@@ -32,6 +32,7 @@ public final class FriendWatch {
     private static final class Rider {
         String name = "Friend"; long heard = -1, dropped = -1, behindTold = -REMIND_MS, liftTold = -REMIND_MS, together = -1;
         boolean direct, weak, out, reunion, linked, speaks;
+        long failing = -1;                                   // when a call to or from them last got stuck
         final ArrayDeque<Fix> trail = new ArrayDeque<>();
         Fix last() { return trail.peekLast(); }
     }
@@ -57,7 +58,18 @@ public final class FriendWatch {
 
     public synchronized boolean isOut(int id) { Rider r = friends.get(id); return r != null && r.out; }
     /** Heard over Bluetooth, directly or through somebody, and not lost since. */
-    public synchronized boolean near(int id) { Rider r = friends.get(id); return r != null && r.heard >= 0 && !r.out && r.dropped < 0; }
+    public synchronized boolean near(int id) { Rider r = friends.get(id); return r != null && r.heard >= 0 && !r.out && r.dropped < 0 && r.failing < 0; }
+
+    /** Nothing has got through for half a second in the middle of a call: from now on it goes the other ways as well. */
+    public synchronized void stuck(int id, long now) { rider(id).failing = now; }
+    /** Has a link just dropped, or is one stuck? True long before anybody is told, so that the other ways are ready. */
+    public synchronized boolean anyoneSlipping(long now) {
+        for (Rider r : friends.values()) {
+            if (r.failing >= 0 && now - r.failing > 30_000) r.failing = -1;
+            if (r.failing >= 0 || !r.linked && r.dropped >= 0) return true;
+        }
+        return false;
+    }
     public synchronized boolean anyoneOut() { for (Rider r : friends.values()) if (r.out) return true; return false; }
 
     /** Is every friend I know of on a direct link? Somebody reached through a friend still needs to hear from me. */
@@ -71,6 +83,7 @@ public final class FriendWatch {
         Rider r = rider(id);
         r.dropped = now;
         r.direct = r.linked = false;
+        r.failing = -1;
         for (Rider x : friends.values()) if (x.linked) return;
         for (Rider x : friends.values()) if (x.dropped < 0) x.dropped = now;     // that was my last link: I can't reach the others either
     }

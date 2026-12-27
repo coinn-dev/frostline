@@ -18,10 +18,11 @@ final class Watches {
         void packet(Peer p, byte[] packet);
         void signal(Peer p, int rssi);
         void status();
+        void stuck(Peer p);
     }
     private static final int MAX = 5;
 
-    private static final class Item { final byte[] f; final boolean voice; Item(byte[] f, boolean v) { this.f = f; voice = v; } }
+    private static final class Item { final long at = now(); final byte[] f; final boolean voice; Item(byte[] f, boolean v) { this.f = f; voice = v; } }
 
     final class Peer implements Core.Link {
         final BluetoothSocket socket;
@@ -33,6 +34,7 @@ final class Watches {
         private final ArrayDeque<Item> out = new ArrayDeque<>();
         private int voices;
         private boolean closed;
+        private long stuckAt = -10_000;
         private BluetoothGatt gatt;
         private final LongRange far = new LongRange();
         private final LinkPace rhythm = new LinkPace();
@@ -49,6 +51,7 @@ final class Watches {
             }
             out.add(new Item(f, voice));
             notifyAll();
+            if (voice && now() - out.peek().at >= 500 && now() - stuckAt > 5_000) { stuckAt = now(); h.post(() -> stuck(this)); }      // half a second of voice hasn't got through
         }
 
         private void write() {
@@ -129,7 +132,7 @@ final class Watches {
 
     void stop() {
         running = false;
-        wake.cancel(again); wake.cancel(rest); wake.cancel(glance); h.removeCallbacks(rssi);
+        wake.cancel(again); wake.cancel(rest); wake.cancel(glance); wake.cancel(rssi); h.removeCallbacks(rssi);
         quiet();
         for (Peer p : new ArrayList<>(peers)) { p.close(); drop(p); }
         peers.clear(); calling.clear(); avoid.clear();
@@ -171,8 +174,10 @@ final class Watches {
             if (scanning) s.stopScan(found);
             scanning = false;
             if (!on) return;
+            ScanSettings.Builder how = new ScanSettings.Builder().setScanMode(sharp ? ScanSettings.SCAN_MODE_BALANCED : ScanSettings.SCAN_MODE_LOW_POWER);
+            if (seekFar()) LongRange.listen(how);
             s.startScan(Collections.singletonList(new ScanFilter.Builder().setServiceData(new ParcelUuid(Proto.SERVICE), new byte[]{channel}, new byte[]{-1}).build()),
-                    new ScanSettings.Builder().setScanMode(sharp ? ScanSettings.SCAN_MODE_BALANCED : ScanSettings.SCAN_MODE_LOW_POWER).build(), found);
+                    how.build(), found);
             scanning = true;
         } catch (RuntimeException ignored) { }
     }
@@ -194,10 +199,12 @@ final class Watches {
             hard = now() < searchHardUntil;
             advertiser = adapter.getBluetoothLeAdvertiser();
             byte[] card = ByteBuffer.allocate(8).put(channel).putInt(me).putShort((short) door.getPsm()).put((byte) peers.size()).array();
+            AdvertiseData ad = new AdvertiseData.Builder().addServiceData(new ParcelUuid(Proto.SERVICE), card).build();
             if (advertiser != null) advertiser.startAdvertising(new AdvertiseSettings.Builder()
                     .setAdvertiseMode(hard ? AdvertiseSettings.ADVERTISE_MODE_BALANCED : AdvertiseSettings.ADVERTISE_MODE_LOW_POWER)
                     .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_HIGH).setConnectable(true).setTimeout(0).build(),
-                    new AdvertiseData.Builder().addServiceData(new ParcelUuid(Proto.SERVICE), card).build(), advertised);
+                    ad, advertised);
+            if (advertiser != null && seekFar()) farAdv = LongRange.advertise(advertiser, ad, farCb);
             scan(true, hard);
             say(null);
             // Android stops scans that run too long and blocks apps that restart them often, so refresh gently.
@@ -218,6 +225,7 @@ final class Watches {
     private void quiet() {
         try {
             if (scanning && adapter.getBluetoothLeScanner() != null) adapter.getBluetoothLeScanner().stopScan(found);
+            if (farAdv) { LongRange.hush(advertiser, farCb); farAdv = false; }
             if (advertiser != null) advertiser.stopAdvertising(advertised);
         } catch (RuntimeException ignored) { }
         scanning = false; advertiser = null;
@@ -227,12 +235,12 @@ final class Watches {
     private final ScanCallback found = new ScanCallback() {
         @Override public void onScanResult(int type, ScanResult r) {
             byte[] d = r.getScanRecord() == null ? null : r.getScanRecord().getServiceData(new ParcelUuid(Proto.SERVICE));
-            if (d != null && d.length >= 8) h.post(() -> maybeCall(r.getDevice(), d));
+            if (d != null && d.length >= 8) h.post(() -> maybeCall(r.getDevice(), d, !r.isLegacy() && r.getPrimaryPhy() == BluetoothDevice.PHY_LE_CODED));
         }
         @Override public void onScanFailed(int code) { h.post(() -> { scanning = false; wake.later(again, 30_000); }); }
     };
 
-    private void maybeCall(BluetoothDevice d, byte[] card) {
+    private void maybeCall(BluetoothDevice d, byte[] card, boolean longWay) {
         ByteBuffer b = ByteBuffer.wrap(card);
         byte ch = b.get();
         int id = b.getInt(), psm = b.getShort() & 0xffff, theirs = b.get() & 255;
@@ -244,6 +252,7 @@ final class Watches {
         if (!calling.add(id)) return;
         say(null);
         new Thread(() -> {
+            BluetoothGatt hold = longWay ? LongRange.reach(ctx, d) : null;
             BluetoothSocket s = null;
             boolean ok = false;
             try {
@@ -251,11 +260,13 @@ final class Watches {
                 s.connect();
                 ok = true;
             } catch (IOException | RuntimeException e) { if (s != null) try { s.close(); } catch (IOException ignored) { } }
+            if (hold != null) try { hold.close(); } catch (RuntimeException ignored) { }
+            boolean far = hold != null;
             BluetoothSocket done = s;
             boolean good = ok;
             h.post(() -> {
                 calling.remove(id);
-                if (good) join(done, id, true);
+                if (good) join(done, id, true, far);
                 else { avoid.put(id, now() + 4_000); if (running) say(null); }
             });
         }, "call").start();
@@ -263,12 +274,13 @@ final class Watches {
 
     private void answer(BluetoothServerSocket d) {
         try {
-            while (true) { BluetoothSocket s = d.accept(); h.post(() -> join(s, 0, false)); }
+            while (true) { BluetoothSocket s = d.accept(); h.post(() -> join(s, 0, false, false)); }
         } catch (IOException | RuntimeException e) { h.post(() -> { if (door == d) { door = null; if (running) wake.later(again, 2_000); } }); }
     }
 
-    private void join(BluetoothSocket s, int id, boolean iCalled) {
+    private void join(BluetoothSocket s, int id, boolean iCalled, boolean longWay) {
         Peer p = new Peer(s, id, iCalled);
+        if (longWay) p.far.born();
         if (!running || peers.size() >= MAX) { p.close(); return; }
         peers.add(p);
         p.queue(intro, false);
@@ -281,7 +293,7 @@ final class Watches {
                     listener.signal(p, rssi);
                     p.rhythm.signal(rssi);
                     p.rhythm.set(g, talking, peers.size() <= 3);
-                    if (LongRange.supported(adapter)) p.far.signal(g, rssi, true, false); // a watch without it just keeps the normal mode
+                    p.far.signal(g, rssi, LongRange.supported(adapter), false);   // a watch without it just keeps the normal mode
                 });
             }
             @Override public void onPhyUpdate(BluetoothGatt g, int tx, int rx, int status) { h.post(() -> p.far.changed(tx, status)); }
@@ -322,14 +334,28 @@ final class Watches {
         listener.lost(p);
     }
 
+    private int slips;
+
+    /** A call to or from this friend is stuck. */
+    void stuck(Peer p) { if (!peers.contains(p)) return; p.far.stuck(p.gatt, LongRange.supported(adapter)); listener.stuck(p); }
+    Peer linkTo(int id) { for (Peer p : peers) if (p.id == id && p.introduced) return p; return null; }
+
+    /** Somebody I know is missing: call and listen in the long-range mode too. It costs more, so never otherwise. */
+    java.util.function.BooleanSupplier missing = () -> false;
+    private boolean farAdv;
+    private final android.bluetooth.le.AdvertisingSetCallback farCb = new android.bluetooth.le.AdvertisingSetCallback() { };
+    private boolean seekFar() { return LongRange.supported(adapter) && missing.getAsBoolean(); }
+
     private boolean talking;
     /** Somebody talks: quick links. Otherwise calm ones, which is what saves the watches' batteries. */
     void talking(boolean on) { talking = on; for (Peer p : peers) p.rhythm.set(p.gatt, on, peers.size() <= 3); }
 
     private final Runnable rssi = new Runnable() {
         @Override public void run() {
-            for (Peer p : peers) if (p.gatt != null) try { p.gatt.readRemoteRssi(); } catch (RuntimeException ignored) { }
-            h.postDelayed(this, 10_000);
+            boolean slipping = false;
+            for (Peer p : peers) { slipping |= p.far.slipping(); if (p.gatt != null) try { p.gatt.readRemoteRssi(); } catch (RuntimeException ignored) { } }
+            slips = slipping ? slips + 1 : 0;
+            if (slipping) wake.later(this, slips < 30 ? 2_000 : 15_000); else { wake.cancel(this); h.postDelayed(this, 10_000); }
         }
     };
     private static long now() { return SystemClock.elapsedRealtime(); }
