@@ -12,7 +12,8 @@ final class Outbox {
     private static final int VOICE_MAX = 25;                    // packets of 40 ms
     private final OutputStream out;
     private final Runnable broken;
-    private final ArrayDeque<byte[]> q = new ArrayDeque<>();
+    private static final class Item { final byte[] f; final boolean voice; Item(byte[] f, boolean v) { this.f = f; voice = v; } }
+    private final ArrayDeque<Item> q = new ArrayDeque<>();
     private int voice;
     private boolean running, stop, busy;
     volatile int dropped;
@@ -26,17 +27,15 @@ final class Outbox {
             if (stop) return;
             if (running) {
                 if (isVoice && ++voice > VOICE_MAX) {
-                    for (java.util.Iterator<byte[]> i = q.iterator(); i.hasNext(); ) if (isVoice(i.next())) { i.remove(); voice--; dropped++; break; }
+                    for (java.util.Iterator<Item> i = q.iterator(); i.hasNext(); ) if (i.next().voice) { i.remove(); voice--; dropped++; break; }
                 }
-                q.add(f);
+                q.add(new Item(f, isVoice));
                 notifyAll();
                 return;
             }
         }
         write(f);
     }
-
-    private static boolean isVoice(byte[] f) { return (f[0] & ~Seal.FLAG) == RadioService.T_AUDIO; }
 
     private void write(byte[] b) {
         try { out.write(b); out.flush(); } catch (IOException e) { broken.run(); }
@@ -52,15 +51,16 @@ final class Outbox {
                 while (q.isEmpty() && !stop) try { wait(); } catch (InterruptedException e) { return; }
                 if (q.isEmpty()) return;
                 busy = true;
-                b = q.poll();
-                if (isVoice(b)) voice--;
-                if (!q.isEmpty() && b.length + q.peek().length < 900) {      // behind: send several in one go
+                Item first = q.poll();
+                b = first.f;
+                if (first.voice) voice--;
+                if (!q.isEmpty() && b.length + q.peek().f.length < 900) {      // behind: send several in one go
                     java.io.ByteArrayOutputStream o = new java.io.ByteArrayOutputStream(900);
                     o.write(b, 0, b.length);
-                    while (!q.isEmpty() && o.size() + q.peek().length < 900) {
-                        byte[] m = q.poll();
-                        if (isVoice(m)) voice--;
-                        o.write(m, 0, m.length);
+                    while (!q.isEmpty() && o.size() + q.peek().f.length < 900) {
+                        Item m = q.poll();
+                        if (m.voice) voice--;
+                        o.write(m.f, 0, m.f.length);
                     }
                     b = o.toByteArray();
                 }

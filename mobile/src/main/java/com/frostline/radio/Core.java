@@ -30,7 +30,8 @@ final class Core {
         number = (number + 1) & 0xffff;
         byte[] p = Proto.packet(type, me, number, to, data, key);
         seen.put(id(me, number), true);
-        for (Link l : new ArrayList<>(links)) l.send(p, type == Proto.VOICE);
+        boolean voice = type == Proto.VOICE || type == Proto.NOTE && VoicePack.isVoice(data, 0, data.length);
+        for (Link l : new ArrayList<>(links)) l.send(p, voice);
         return p;
     }
 
@@ -47,7 +48,8 @@ final class Core {
         if (relay && left > 1 && to != me) {
             byte[] copy = p.clone();
             copy[7] = (byte) (left - 1);
-            for (Link l : new ArrayList<>(links)) if (l != from) l.send(copy, type == Proto.VOICE);
+            boolean voice = type == Proto.VOICE || type == Proto.NOTE && VoicePack.isVoice(data, 0, data.length);
+            for (Link l : new ArrayList<>(links)) if (l != from) l.send(copy, voice);
         }
         if (to == 0 || to == me) receiver.packet(from, type, sender, to, Proto.HOPS - left, data, p);
     }

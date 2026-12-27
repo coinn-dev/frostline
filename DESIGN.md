@@ -29,7 +29,9 @@ real topography behind. Buttons, rows and panels are the same rounded cap (`Key`
   All of it is one cached bitmap; only you, friends, your track and the plates are drawn live.
 
 ## Voice
-- Send: wind high-pass, NoiseCut (spectral suppression), QuietGate (closes between words), SmoothVolume (levelling, no clipping), codec. Receive: `Listen` (presence, gate, levelling, limiter), full watch volume.
+- Send (`MicChain`): 48 kHz, wind high-pass, RNNoise with 3.5 % of the untouched sound left in, a gate driven by its speech probability, SmoothVolume (levelling, no clipping), then `VoicePack`.
+- `VoicePack`: Opus 16 kHz at 20 kbit/s inside Note packets when every listener said CAN_OPUS in a hello and no Zello bridge is about; otherwise the 8 kHz ADPCM of 4.3.
+- If the native library won't load, or RNNoise needs over 6 ms per 10 ms, the 4.4 way is used (NoiseCut, 8 kHz). Receive: `Listen` (presence, gate, levelling, limiter), full watch volume.
 
 ## Find
 - One arrow, one distance. Screen fills with the main colour and the wrist clicks when you face them. Inside GPS error it says "Close by" instead of pointing.

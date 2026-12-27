@@ -20,7 +20,7 @@ public final class PhoneRadio extends Service {
 
     static final class Friend {
         final int id; String name = "Friend"; int battery = -1;
-        double lat = Double.NaN, lon; long placed, heard; boolean speaks, internet; int colour;
+        double lat = Double.NaN, lon; long placed, heard; boolean speaks, internet, opus; int colour;
         Friend(int i) { id = i; }
     }
 
@@ -40,8 +40,11 @@ public final class PhoneRadio extends Service {
     private Location here, sent;
     private long sentAt, lastSent, wifiUntil, startedAt;
     private boolean wifiOn;
-    private Voice.Mic mic;
-    private Voice.Speaker speaker;
+    private PhoneMic mic;
+    private final Speaker speaker = new Speaker();
+    private final VoicePack.In ear = new VoicePack.In();
+    private int lastVoice;
+    private long bridgeSeen = -60_000;                       // when a Zello bridge last spoke up
     private int talker, talkTo;
     private long voiceAt;
     private PowerManager.WakeLock awake;
@@ -145,7 +148,8 @@ public final class PhoneRadio extends Service {
             h.removeCallbacksAndMessages(null);
             if (core != null && watches != null) core.send(Proto.NOTE, 0, Note.hello(newId(), Note.RADIO_LEAVING).toBytes());
             if (mic != null) mic.finish();
-            if (speaker != null) speaker.end();
+            speaker.end();
+            ear.close();
             wifi.stop();
             getSystemService(LocationManager.class).removeUpdates(gps);
             h.postDelayed(() -> { if (watches != null) watches.stop(); thread.quitSafely(); }, 400); // lets the goodbye out
@@ -204,7 +208,7 @@ public final class PhoneRadio extends Service {
                 break;
             case Proto.VOICE:
                 if (talker == 0) listen(f, to == me);
-                if (talker == id && speaker != null) { voiceAt = now(); speaker.add(d); }
+                if (talker == id) play(d, raw, false);
                 break;
             case Proto.TALK_END: if (talker == id) hush(); break;
             case Proto.POSITION:
@@ -222,7 +226,14 @@ public final class PhoneRadio extends Service {
             case 8:
                 if (d.length > 0) { f.battery = Math.min(100, d[0] & 255); note(f.name + "'s battery is at " + f.battery + "%", false); }
                 break;
-            case Proto.NOTE: noted(f, Note.fromBytes(d, 0, d.length), viaNet, raw); break;
+            case 6: if (d.length > 0 && d[0] == 1) bridgeSeen = now(); break;
+            case Proto.NOTE:
+                if (VoicePack.isVoice(d, 0, d.length)) {
+                    if (talker == 0) listen(f, to == me);
+                    if (talker == id) play(d, raw, true);
+                    break;
+                }
+                noted(f, Note.fromBytes(d, 0, d.length), viaNet, raw); break;
             case Proto.STOP_TALKING: if (mic != null) mic.finish(); break;
             default:
         }
@@ -263,6 +274,7 @@ public final class PhoneRadio extends Service {
         long age = n.kind == Note.QUICK || n.kind == Note.MEET || n.kind == Note.SEEN ? Math.max(0, Note.clock() - n.about) : 0;
         switch (n.kind) {
             case Note.HELLO:
+                f.opus = (n.value & Note.CAN_OPUS) != 0;
                 if ((n.value & Note.RADIO_LEAVING) != 0) { watch.left(f.id); synchronized (friends) { friends.remove(f.id); } }
                 else if ((n.value & Note.ANSWER_ME) != 0) h.postDelayed(() -> sayHello(0), new Random().nextInt(1_500));
                 return;
@@ -296,20 +308,47 @@ public final class PhoneRadio extends Service {
         if (talker != 0) return;
         talker = f.id; toMe = onlyMe; voiceAt = now();
         awake.acquire(150_000);
-        speaker = new Voice.Speaker(getSystemService(AudioManager.class));
-        speaker.start();
+        ear.begin();
+        lastVoice = -1;
+        AudioManager am = getSystemService(AudioManager.class);
+        am.requestAudioFocus(focus);                       // music goes quiet for a moment
+        speaker.begin(new Listen(1), 0, false, () -> h.post(() -> { if (talker == 0) am.abandonAudioFocusRequest(focus); }));
         h.postDelayed(silence, 500);
     }
     private boolean toMe;
+    private final android.media.AudioFocusRequest focus = new android.media.AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+            .setAudioAttributes(new android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_MEDIA).setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH).build()).build();
+
+    private void play(byte[] d, byte[] raw, boolean note) {
+        int s = (raw[5] & 255) << 8 | raw[6] & 255;
+        voiceAt = now();
+        if (lastVoice >= 0 && (short) (s - lastVoice) <= 0) return;      // a late copy that came the long way round
+        lastVoice = s;
+        int n = ear.unpack(d, 0, d.length, note);
+        if (n > 0) speaker.add(ear.pcm, n);
+    }
+
+    /** Can everybody who would hear this understand the new voice format? One older friend in range and it stays with the old one. */
+    private boolean everyoneHasOpus(int target) {
+        if (!VoiceLib.OK || target == 0 && now() - bridgeSeen < 30_000) return false;
+        int n = 0;
+        synchronized (friends) {
+            for (Friend f : friends.values()) {
+                if (target != 0 ? f.id != target : f.heard == 0 || watch.isOut(f.id)) continue;
+                if (!f.opus) return false;
+                n++;
+            }
+        }
+        return n > 0;
+    }
     private final Runnable silence = new Runnable() {
         @Override public void run() { if (talker == 0) return; if (now() - voiceAt > 2_000) { hush(); show(); } else h.postDelayed(this, 500); }
     };
     private void hush() {
         talker = 0;
         h.removeCallbacks(silence);
-        if (speaker != null) speaker.end();
-        speaker = null;
-        awake.acquire(1_500);
+        speaker.end();
+        awake.acquire(2_500);
     }
 
     void talk(boolean start) {
@@ -323,8 +362,8 @@ public final class PhoneRadio extends Service {
             core.send(Proto.TALK, to, ByteBuffer.allocate(2 + n.length).put((byte) Store.color(this)).put((byte) Store.sport(this)).put(n).array());
             awake.acquire(150_000);
             buzz(30);
-            mic = new Voice.Mic(new Voice.Sender() {
-                @Override public void voice(byte[] p) { h.post(() -> core.send(Proto.VOICE, to, p)); }
+            mic = new PhoneMic(everyoneHasOpus(to), new PhoneMic.Sender() {
+                @Override public void voice(int type, byte[] p) { h.post(() -> core.send(type, to, p)); }
                 @Override public void stopped(String why) {
                     h.post(() -> { core.send(Proto.TALK_END, to, new byte[0]); mic = null; awake.release(); if (why != null) note(why, true); show(); });
                 }
@@ -402,7 +441,7 @@ public final class PhoneRadio extends Service {
     }
 
     private void sayHello(int flags) {
-        core.send(Proto.NOTE, 0, Note.hello(newId(), flags).toBytes());
+        core.send(Proto.NOTE, 0, Note.hello(newId(), flags | (VoiceLib.OK ? Note.CAN_OPUS : 0)).toBytes());
         lastSent = now();
     }
 

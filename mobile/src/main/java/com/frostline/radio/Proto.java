@@ -83,44 +83,4 @@ final class Proto {
     static String text(byte[] d, int off) {
         return off >= d.length ? "" : new String(d, off, d.length - off, StandardCharsets.UTF_8).replaceAll("\\p{Cntrl}", "").trim();
     }
-
-    /** The watches' voice format: IMA ADPCM, 320 samples in 163 bytes. */
-    static final class Adpcm {
-        private static final int[] STEP = {7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449, 494, 544, 598, 658, 724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845, 8630, 9493, 10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767};
-        private static final int[] MOVE = {-1, -1, -1, -1, 2, 4, 6, 8};
-        private int last, index;
-
-        byte[] encode(short[] s, int n) {
-            byte[] b = new byte[3 + n / 2];
-            b[0] = (byte) (last >> 8); b[1] = (byte) last; b[2] = (byte) index;
-            for (int i = 0, k = 3; i + 1 < n; i += 2) b[k++] = (byte) (code(s[i]) | code(s[i + 1]) << 4);
-            return b;
-        }
-        short[] decode(byte[] b) {
-            if (b.length <= 3) return new short[0];
-            last = (short) ((b[0] & 255) << 8 | (b[1] & 255));
-            index = Math.max(0, Math.min(88, b[2] & 255));
-            short[] s = new short[(b.length - 3) * 2];
-            for (int i = 3, k = 0; i < b.length; i++) { s[k++] = step(b[i] & 15); s[k++] = step(b[i] >> 4 & 15); }
-            return s;
-        }
-        private int code(int v) {
-            int st = STEP[index], d = v - last, c = 0;
-            if (d < 0) { c = 8; d = -d; }
-            if (d >= st) { c |= 4; d -= st; }
-            if (d >= st >> 1) { c |= 2; d -= st >> 1; }
-            if (d >= st >> 2) c |= 1;
-            step(c);
-            return c;
-        }
-        private short step(int c) {
-            int st = STEP[index], d = st >> 3;
-            if ((c & 4) != 0) d += st;
-            if ((c & 2) != 0) d += st >> 1;
-            if ((c & 1) != 0) d += st >> 2;
-            last = Math.max(-32768, Math.min(32767, last + ((c & 8) != 0 ? -d : d)));
-            index = Math.max(0, Math.min(88, index + MOVE[c & 7]));
-            return (short) last;
-        }
-    }
 }

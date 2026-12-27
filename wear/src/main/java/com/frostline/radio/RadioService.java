@@ -205,7 +205,7 @@ public class RadioService extends Service implements Tracker.Sink {
     private boolean advertising;
     private String lastNotif;
 
-    private final Adpcm rxDec = new Adpcm();
+    private final VoicePack.In ear = new VoicePack.In();
     private final Speaker speaker = new Speaker();
     volatile String lastSent = "";
     volatile String lastCall = "";                            // for Advanced: how the last call went
@@ -287,6 +287,7 @@ public class RadioService extends Service implements Tracker.Sink {
         shutdown("Radio off");
         try { unregisterReceiver(battery); } catch (IllegalArgumentException ignored) { }
         speaker.end();
+        ear.close();
         if (tone != null) tone.release();
         io.shutdown();
         instance = null;
@@ -1009,7 +1010,7 @@ public class RadioService extends Service implements Tracker.Sink {
         ByteBuffer.wrap(payload).putInt(myId).putShort((short) s).put((byte) TTL).putInt(target);
         if (len > 0) System.arraycopy(body, 0, payload, MESH_HDR, len);
         if (type == T_START) voiceRadio(true); else if (type == T_END) voiceRadio(false);
-        sendAll(pack(type, payload, MESH_HDR), null);
+        sendAll(pack(type, payload, MESH_HDR), null, type == T_AUDIO || type == T_NOTE && VoicePack.isVoice(body, 0, len));
         if (type <= T_END) bridge.mesh(type, myId, s, target, body, 0, len);
     }
 
@@ -1158,7 +1159,7 @@ public class RadioService extends Service implements Tracker.Sink {
         byte[] payload = new byte[MESH_HDR + len];
         ByteBuffer.wrap(payload).putInt(origin).putShort((short) s).put((byte) TTL).putInt(target);
         System.arraycopy(body, 0, payload, MESH_HDR, len);
-        if (target != myId) sendAll(pack(type, payload, MESH_HDR), null);
+        if (target != myId) sendAll(pack(type, payload, MESH_HDR), null, type == T_AUDIO);
         deliver(type, origin, s, target, 1, payload, payload.length, injectPcm);
     }
 
@@ -1226,13 +1227,13 @@ public class RadioService extends Service implements Tracker.Sink {
         if (kind == T_START) voiceRadio(true); else if (kind == T_END) voiceRadio(false);
         int hops = Math.max(1, TTL - ttl + 1);
         if (from != null && origin > 0) group.heard(origin, hops == 1);
-        if (kind == T_NOTE && from != null && kind != type && plain[MESH_HDR + 1] != Note.HELLO) group.carry(type, buf, len);          // one watch with internet serves everybody nearby
+        if (kind == T_NOTE && from != null && kind != type && plainLen > MESH_HDR + 1 && plain[MESH_HDR + 1] != Note.HELLO && plain[MESH_HDR + 1] != Note.VOICE) group.carry(type, buf, len);          // one watch with internet serves everybody nearby
 
         // pass it on first (so playback never delays the rest of the group)
         if (ttl > 1 && peers.size() > (from == null ? 0 : 1) && Prefs.get(this, Prefs.RELAY) == 1) {
             byte[] f = frame(type, buf, len);
             f[3 + 6] = (byte) (ttl - 1);
-            sendAll(f, from);
+            sendAll(f, from, kind == T_AUDIO || kind == T_NOTE && VoicePack.isVoice(plain, MESH_HDR, plainLen - MESH_HDR));
         }
 
         deliver(kind, origin, s, target, hops, plain, plainLen, pcm);
@@ -1261,13 +1262,7 @@ public class RadioService extends Service implements Tracker.Sink {
                 break;
             }
             case T_AUDIO:
-                if (forMe && rxOrigin == origin) {
-                    int diff = (short) (s - rxLastSeq);
-                    if (diff <= 0) return;              // late copy via a slower path: skip
-                    rxLastSeq = s;
-                    lastRxAt = SystemClock.uptimeMillis();
-                    playAudio(buf, bodyOff, bodyLen, pcm);
-                }
+                onVoice(origin, s, forMe, buf, bodyOff, bodyLen, false);
                 break;
             case T_END:
                 if (forMe && rxOrigin == origin) endRx(true);
@@ -1281,6 +1276,7 @@ public class RadioService extends Service implements Tracker.Sink {
                 testFrom = origin;
                 break;
             case T_REPORT: {
+                if (VoicePack.isVoice(buf, bodyOff, bodyLen)) { onVoice(origin, s, forMe, buf, bodyOff, bodyLen, true); break; }
                 Note note = Note.fromBytes(buf, bodyOff, bodyLen);
                 if (note != null) {
                     if (forMe) { boolean net = pcm == injectPcm;           // notes only ever come in this way from the internet
@@ -1301,6 +1297,7 @@ public class RadioService extends Service implements Tracker.Sink {
             }
             case T_BRIDGE:
                 if (bodyLen > 0) bridge.heard(origin, buf[bodyOff] == 1);
+                if (bodyLen > 0 && buf[bodyOff] == 1) bridgeSeen = SystemClock.elapsedRealtime();
                 break;
             case T_FIND:
                 if (target == myId) { boolean glance = bodyLen > 0 && buf[bodyOff] == 2; main.post(() -> onFind(origin, glance)); }
@@ -1334,6 +1331,7 @@ public class RadioService extends Service implements Tracker.Sink {
 
     private void beginRx(int origin, String name, int color, int sport, int s, boolean priv) {
         rxLock.acquire(150_000);
+        ear.begin();
         rxLastSeq = s;
         lastRxAt = SystemClock.uptimeMillis();
         callAt = lastRxAt;
@@ -1361,10 +1359,20 @@ public class RadioService extends Service implements Tracker.Sink {
         }
     };
 
-    private void playAudio(byte[] buf, int off, int len, short[] pcm) {
-        int n = rxDec.decodeFrame(buf, off, len, pcm);
-        if (n <= 0) return;
-        speaker.add(pcm, n);
+    private void playAudio(byte[] buf, int off, int len, boolean note) {
+        synchronized (ear) {
+            int n = ear.unpack(buf, off, len, note);
+            if (n > 0) speaker.add(ear.pcm, n);
+        }
+    }
+
+    /** A piece of somebody's voice, in either format. */
+    private void onVoice(int origin, int s, boolean forMe, byte[] buf, int off, int len, boolean note) {
+        if (!forMe || rxOrigin != origin) return;
+        if ((short) (s - rxLastSeq) <= 0) return;           // late copy via a slower path: skip
+        rxLastSeq = s;
+        lastRxAt = SystemClock.uptimeMillis();
+        playAudio(buf, off, len, note);
     }
 
     private volatile boolean toneDue;
@@ -1482,6 +1490,7 @@ public class RadioService extends Service implements Tracker.Sink {
         synchronized (rxGate) {
             if (rxOrigin != 0 || tx) return false;
             tx = true;
+            talkNo++;
         }
         testing = false;
         speaker.hush();
@@ -1586,6 +1595,7 @@ public class RadioService extends Service implements Tracker.Sink {
 
     private volatile boolean testing;
     private final java.util.ArrayList<byte[]> tape = new java.util.ArrayList<>();
+    private boolean tapeNote;
 
     /** Records four seconds and plays them back exactly as a friend would hear them, without using Bluetooth. */
     boolean testVoice() {
@@ -1593,6 +1603,7 @@ public class RadioService extends Service implements Tracker.Sink {
         synchronized (rxGate) {
             if (rxOrigin != 0 || tx) return false;
             tx = true;
+            talkNo++;
         }
         testing = true;
         speaker.hush();
@@ -1610,9 +1621,9 @@ public class RadioService extends Service implements Tracker.Sink {
         int lvl = Prefs.get(this, Prefs.VOICE);
         main.post(() -> { main.removeCallbacks(restoreVolume); if (lvl > 0) raiseVolume(); });
         speaker.begin(new Listen(lvl), 0, Prefs.get(this, Prefs.SPEAKER) == 1, () -> main.post(() -> main.postDelayed(restoreVolume, 500)));
-        Adpcm d = new Adpcm();
-        short[] pcm = new short[1024];
-        for (byte[] b : tape) { int n = d.decodeFrame(b, 0, b.length, pcm); if (n > 0) speaker.add(pcm, n); }
+        VoicePack.In d = new VoicePack.In();
+        for (byte[] b : tape) { int n = d.unpack(b, 0, b.length, tapeNote); if (n > 0) speaker.add(d.pcm, n); }
+        d.close();
         speaker.end();
         tape.clear();
     }
@@ -1620,7 +1631,7 @@ public class RadioService extends Service implements Tracker.Sink {
     /** Out to the group, or onto the tape. */
     private void say(int type, byte[] body, int len) {
         if (!testing) originate(type, body, len, txTarget);
-        else if (type == T_AUDIO) tape.add(java.util.Arrays.copyOf(body, len));
+        else if (type == T_AUDIO || type == T_NOTE) { tapeNote = type == T_NOTE; tape.add(java.util.Arrays.copyOf(body, len)); }
     }
 
     /** Voice that never left because a link was too slow, over the last call. For Advanced. */
@@ -1628,7 +1639,97 @@ public class RadioService extends Service implements Tracker.Sink {
 
     private int dropped() { int n = 0; for (Peer p : peers) n += p.box.dropped; return n; }
 
+    private volatile int talkNo;                            // which press this is
+    private volatile long bridgeSeen = -60_000;             // when a Zello bridge last spoke up
+
+    /** Zello only gets the old format, so the new one waits until no bridge is about. */
+    boolean zelloAbout() {
+        if (bridge.wanted() || SystemClock.elapsedRealtime() - bridgeSeen < 30_000) return true;
+        for (Friend f : friends.values()) if (f.id < 0 && System.currentTimeMillis() - f.time < HEARD_MS) return true;
+        return false;
+    }
+
     private void txLoop() {
+        if (!VoiceLib.OK || Prefs.get(this, Prefs.AI_SLOW) == 1 || !txNatural()) txPlain();
+    }
+
+    /**
+     * The new way: 48 kHz from the microphone, RNNoise, then Opus if everybody can hear it.
+     * @return false if the microphone won't do this, before anything was sent
+     */
+    private boolean txNatural() {
+        final int no = talkNo;
+        try { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO); } catch (RuntimeException ignored) { }
+        int min = AudioRecord.getMinBufferSize(48_000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
+        if (min <= 0) return false;
+        droppedBefore = dropped();
+        boolean timedOut = false, started = false;
+        AudioRecord rec = null;
+        MicChain chain = null;
+        VoicePack.Out pack = null;
+        try {
+            if (Prefs.get(this, Prefs.TALK_TONE) == 1) {
+                beep(ToneGenerator.TONE_PROP_BEEP, 60);
+                SystemClock.sleep(90);
+            }
+            // Not VOICE_COMMUNICATION: that adds the maker's own noise gate, which cuts holes in quiet speech before we ever hear it
+            rec = new AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, 48_000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, Math.max(min, 48_000 * 2));
+            if (rec.getState() != AudioRecord.STATE_INITIALIZED) return false;
+            platformFilters(rec.getAudioSessionId(), false);
+            rec.startRecording();
+            if (rec.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING) return false;
+            chain = new MicChain(Prefs.get(this, Prefs.NOISE), Prefs.get(this, Prefs.WIND) == 1, Prefs.MIC_X[Prefs.get(this, Prefs.MIC)]);
+            pack = new VoicePack.Out(testing || group.everyoneHasOpus(txTarget));
+            byte[] name = nameBytes(), start = ByteBuffer.allocate(2 + name.length).put((byte) Prefs.myColorIdx(this)).put((byte) Prefs.mySport(this)).put(name).array();
+            say(T_START, start, start.length);
+            started = true;
+            short[] in = new short[MicChain.IN];
+            int tail = 6;                                    // 60 ms more after letting go: the last sound is still on its way through
+            while (no == talkNo && (tx || tail-- > 0)) {
+                if (SystemClock.uptimeMillis() > txEndsAt) { timedOut = true; break; }
+                int got = 0;
+                while (got < in.length) {
+                    int n = rec.read(in, got, in.length - got);
+                    if (n <= 0) break;
+                    got += n;
+                }
+                if (got < in.length) break;
+                if (!chain.add(in)) continue;
+                int n = pack.pack(chain.out);
+                if (n > 0) say(pack.type, pack.packet, n);
+            }
+            if (chain.tooSlow) Prefs.put(this, Prefs.AI_SLOW, 1);
+        } catch (RuntimeException ignored) {
+        } finally {
+            if (rec != null) {
+                try { rec.stop(); } catch (RuntimeException ignored) { }
+                rec.release();
+            }
+            if (chain != null) chain.close();
+            if (pack != null) pack.close();
+            if (started) endTalk(no, timedOut);
+        }
+        return started;
+    }
+
+    /** The press is over: tell everybody, then this watch's screen. */
+    private void endTalk(int no, boolean timedOut) {
+        if (no != talkNo) return;                            // already talking again
+        say(T_END, null, 0);
+        boolean test = testing;
+        if (!test) {
+            int lost = dropped() - droppedBefore;
+            lastSent = (SystemClock.uptimeMillis() - txStartAt) / 1000 + " s, " + (lost <= 0 ? "nothing lost" : lost * 40 + " ms lost");
+        }
+        tx = false;
+        publish();
+        if (test) playTape();
+        else if (timedOut) buzz(250);
+    }
+
+    /** The way of 4.4 and before, for a device that can't do the above. */
+    private void txPlain() {
+        final int no = talkNo;
         try { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO); } catch (RuntimeException ignored) { }
         droppedBefore = dropped();
         boolean timedOut = false;
@@ -1666,8 +1767,8 @@ public class RadioService extends Service implements Tracker.Sink {
             int held = 0;
             Adpcm encoder = new Adpcm();
             int cut = Prefs.get(this, Prefs.NOISE);
-            SmoothVolume mic = SmoothVolume.forMic(micGain);       // even level into the codec, whispers included, never clipped
-            QuietGate gate = new QuietGate(cut);                    // closed between words, so nobody hears the wind turned up
+            SmoothVolume mic = SmoothVolume.forMic(micGain, RATE);       // even level into the codec, whispers included, never clipped
+            QuietGate gate = new QuietGate(cut, RATE);                    // closed between words, so nobody hears the wind turned up
             if (cut > 0 && (noiseCut == null || noiseCutLevel != cut)) { noiseCut = new NoiseCut(cut); noiseCutLevel = cut; }
             if (cut > 0) noiseCut.restart();
             float hpY = 0, hpX = 0;
@@ -1699,20 +1800,11 @@ public class RadioService extends Service implements Tracker.Sink {
             if (held > 0) say(T_AUDIO, enc, encoder.encodeFrame(pair, held, enc));
         } catch (IOException | RuntimeException ignored) {
         } finally {
-            say(T_END, null, 0);
             if (rec != null) {
                 try { rec.stop(); } catch (RuntimeException ignored) { }
                 rec.release();
             }
-            boolean test = testing;
-            if (!test) {
-                int lost = dropped() - droppedBefore;
-                lastSent = (SystemClock.uptimeMillis() - txStartAt) / 1000 + " s, " + (lost <= 0 ? "nothing lost" : lost * 40 + " ms lost");
-            }
-            tx = false;
-            publish();
-            if (test) playTape();
-            else if (timedOut) buzz(250);
+            endTalk(no, timedOut);
         }
     }
 
@@ -1735,7 +1827,7 @@ public class RadioService extends Service implements Tracker.Sink {
         byte[] b = n.toBytes(), p = new byte[MESH_HDR + b.length];
         ByteBuffer.wrap(p).putInt(myId).putShort((short) s).put((byte) TTL).putInt(target).put(b);
         byte[] f = pack(T_NOTE, p, MESH_HDR);
-        sendAll(f, null);                                  // only queues; each link has its own thread
+        sendAll(f, null, false);                           // only queues; each link has its own thread
         return unframe(f);
     }
 
@@ -1759,8 +1851,7 @@ public class RadioService extends Service implements Tracker.Sink {
 
     void changed() { publish(); notifyMap(); }
 
-    private void sendAll(byte[] f, Peer except) {
-        boolean voice = (f[0] & ~Seal.FLAG) == T_AUDIO;
+    private void sendAll(byte[] f, Peer except, boolean voice) {
         for (Peer p : peers) if (p != except) p.box.put(f, voice);
     }
 

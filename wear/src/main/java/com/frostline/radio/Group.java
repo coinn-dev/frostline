@@ -27,6 +27,7 @@ final class Group {
     private final Mailbag bag = new Mailbag();
     final MeetPoint meet = new MeetPoint();
     private final Set<Integer> able = Collections.synchronizedSet(new HashSet<>());     // friends whose Frostline can answer a note
+    private final Set<Integer> opus = Collections.synchronizedSet(new HashSet<>());     // friends who understand the new voice format
     private final ArrayDeque<Line> lines = new ArrayDeque<>();
     private final Mail mail;
     private long lastSaid, startedAt;
@@ -46,6 +47,7 @@ final class Group {
     void reset() {
         watch = new FriendWatch();
         able.clear();
+        opus.clear();
         String k = Prefs.sp(s).getString("groupKey", "");
         mail.group(k.isEmpty() ? null : Base64.decode(k, Base64.NO_WRAP), s.id());
     }
@@ -62,7 +64,7 @@ final class Group {
     }
     private boolean apart() { return watch.anyoneOut() || !s.linkedAny() && now() - startedAt > 60_000; }
 
-    private void hello(int flags) { s.sendNote(Note.hello(id(), flags), 0); lastSaid = now(); }
+    private void hello(int flags) { s.sendNote(Note.hello(id(), flags | (VoiceLib.OK ? Note.CAN_OPUS : 0)), 0); lastSaid = now(); }
 
     // ---- who is where
 
@@ -95,6 +97,17 @@ final class Group {
             s.buzz(80);
             done();
         }
+    }
+
+    /** Can everybody who would hear this understand the new voice format? One older friend in range and it stays with the old one. */
+    boolean everyoneHasOpus(int target) {
+        if (!VoiceLib.OK) return false;
+        if (target != 0) return opus.contains(target);
+        if (s.zelloAbout()) return false;
+        long recent = System.currentTimeMillis() - 180_000;
+        int n = 0;
+        for (RadioService.Friend f : s.friends()) if (f.direct || f.time > recent) { if (!opus.contains(f.id)) return false; n++; }
+        return n > 0;
     }
 
     boolean isOut(int id) { return watch.isOut(id); }
@@ -176,6 +189,7 @@ final class Group {
         long age = n.kind == Note.QUICK || n.kind == Note.MEET || n.kind == Note.SEEN ? Math.max(0, Note.clock() - n.about) : 0;
         switch (n.kind) {
             case Note.HELLO:
+                if ((n.value & Note.CAN_OPUS) != 0) opus.add(from); else opus.remove(from);
                 if ((n.value & Note.RADIO_LEAVING) != 0) watch.left(from);
                 else if ((n.value & Note.ANSWER_ME) != 0 && !internet) h.postDelayed(() -> { if (s.linkedAny()) hello(0); }, new Random().nextInt(1_500));
                 return;

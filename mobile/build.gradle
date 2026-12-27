@@ -9,8 +9,8 @@ android {
         applicationId 'com.frostline.radio'
         minSdk 29
         targetSdk 35
-        versionCode 54
-        versionName '4.4'
+        versionCode 55
+        versionName '4.5'
     }
     // what the bundled watch app is, so the phone knows when the watch is behind
     def wearGradle = file("${rootDir}/wear/build.gradle").text
@@ -38,6 +38,7 @@ android {
     }
     sourceSets { main { assets.srcDirs += [wearApkDir] } }
     androidResources { noCompress 'apk' }
+    sourceSets.main.jniLibs.srcDirs += '../shared/jni'      // RNNoise and Opus, built from native/
     sourceSets.main.java.srcDirs += '../shared/java'      // radio code both apps use
     sourceSets.main.assets.srcDirs += '../resorts'      // resort maps built into both apps
     compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }

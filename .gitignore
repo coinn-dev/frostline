@@ -15,3 +15,5 @@ local.properties
 # signing keys: never commit
 *.keystore
 *.jks
+
+native/build/

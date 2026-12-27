@@ -8,6 +8,7 @@ and day tracking that exports to Slopes through the phone app.
 |---|---|
 | `wear/` | Watch app: radio engine (`RadioService`), radio screen, settings, talk-to picker, map, tracking |
 | `shared/` | Radio code both apps use: notes, who is in range, meeting point, dots, voice levelling, last-resort internet |
+| `native/` | RNNoise 0.2 and Opus 1.5.2 with a small JNI layer (`voice.c`). Built libraries are in `shared/jni`, so a normal build doesn't need the NDK |
 | `mobile/` | Phone app: a full radio of its own (`PhoneRadio`, `Watches`, `RadioTab`), plus the companion parts: rider profile, day cards (route + stats) and "Open in Slopes", watch-app install helper |
 | `install-frostline.bat` / `.sh` | One-command watch installers for Windows / Mac and Linux |
 
@@ -31,3 +32,7 @@ No Zello key is ever stored in this repository.
 `frostline.keystore` is deliberately not in git. Put it in the project root to build updates that install
 over existing copies (and that let the phone and watch apps talk to each other). Without it, both apps are
 signed with the same local debug key, which works for testing.
+
+## Licences
+
+RNNoise (native/rnnoise/COPYING) and Opus (native/opus/COPYING) are BSD-licensed; keep their notices when sharing the source or the apps.

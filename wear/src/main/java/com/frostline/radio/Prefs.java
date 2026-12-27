@@ -26,7 +26,7 @@ final class Prefs {
     // group
     static final String RELAY = "relay", AUTO_REPLY = "autoReply";
     static final String DISPLAY = "display", POWER = "power";
-    static final String GROUND = "ground", ACCENT = "accent", TALK_COLOR = "talkColor", BACKDROP = "background", DETAIL = "mapDetail", ZELLO = "zelloOn", RADIO_ON = "radioOn", DATA = "mobileData";
+    static final String GROUND = "ground", ACCENT = "accent", TALK_COLOR = "talkColor", BACKDROP = "background", DETAIL = "mapDetail", ZELLO = "zelloOn", RADIO_ON = "radioOn", DATA = "mobileData", AI_SLOW = "aiSlow";
 
     static final int[] DELAY_MS = {0, 150, 300, 500};
     static final int[] MAXTALK_S = {15, 30, 60, 120, 0};   // 0 = no limit

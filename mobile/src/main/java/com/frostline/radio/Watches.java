@@ -21,6 +21,8 @@ final class Watches {
     }
     private static final int MAX = 5;
 
+    private static final class Item { final byte[] f; final boolean voice; Item(byte[] f, boolean v) { this.f = f; voice = v; } }
+
     final class Peer implements Core.Link {
         final BluetoothSocket socket;
         final boolean iCalled;
@@ -28,7 +30,7 @@ final class Watches {
         String name = "";
         int colour;
         boolean introduced;
-        private final ArrayDeque<byte[]> out = new ArrayDeque<>();
+        private final ArrayDeque<Item> out = new ArrayDeque<>();
         private int voices;
         private boolean closed;
         private BluetoothGatt gatt;
@@ -42,9 +44,9 @@ final class Watches {
             if (closed) return;
             byte[] f = ByteBuffer.allocate(p.length + 2).put(p[0]).putShort((short) (p.length - 1)).put(p, 1, p.length - 1).array();
             if (voice && ++voices > 25) {          // a slow link drops the oldest second of voice, never messages
-                for (Iterator<byte[]> i = out.iterator(); i.hasNext(); ) if ((i.next()[0] & ~Proto.LOCKED) == Proto.VOICE) { i.remove(); voices--; break; }
+                for (Iterator<Item> i = out.iterator(); i.hasNext(); ) if (i.next().voice) { i.remove(); voices--; break; }
             }
-            out.add(f);
+            out.add(new Item(f, voice));
             notifyAll();
         }
 
@@ -57,10 +59,10 @@ final class Watches {
                     synchronized (this) {
                         while (out.isEmpty() && !closed) wait();
                         if (closed) return;
-                        while (!out.isEmpty() && (many.size() == 0 || many.size() + out.peek().length < 900)) {
-                            byte[] f = out.poll();
-                            if ((f[0] & ~Proto.LOCKED) == Proto.VOICE) voices--;
-                            many.write(f, 0, f.length);
+                        while (!out.isEmpty() && (many.size() == 0 || many.size() + out.peek().f.length < 900)) {
+                            Item m = out.poll();
+                            if (m.voice) voices--;
+                            many.write(m.f, 0, m.f.length);
                         }
                     }
                     o.write(many.toByteArray());

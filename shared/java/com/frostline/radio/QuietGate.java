@@ -2,7 +2,7 @@ package com.frostline.radio;
 
 /**
  * Closes the talk channel between words so leftover wind / engine noise isn't
- * boosted back up by the automatic volume. 8 kHz mono, 20 ms (160-sample) blocks.
+ * boosted back up by the automatic volume. Mono, 20 ms blocks.
  *
  *   noiseCanceller.process(buf, n);
  *   gate.listen(buf, n);        // decide: is somebody talking?
@@ -12,19 +12,27 @@ package com.frostline.radio;
  * Adds one block (20 ms) of delay so the start of a word isn't clipped.
  */
 public final class QuietGate {
-    private static final int RATE = 8000, MAX = 160, MIN_LAG = 22, MAX_LAG = 100; // 80-360 Hz voices
+    private final int RATE, MAX, MIN_LAG, MAX_LAG;          // 80-360 Hz voices
 
     private final float floorGain;   // how far gaps are turned down
     private final float openRatio;   // loudness over the background needed to open
-    private final float[] hp1 = highPass(450f), hp2 = highPass(450f);
+    private final float[] hp1, hp2;
     private final float[] z = new float[4];
-    private final float[] hist = new float[MAX + MAX_LAG];
-    private final short[] held = new short[MAX];
+    private final float[] hist;
+    private final short[] held;
     private float background = -1f, gain;
     private int hold, voicedRun;
 
     /** level: 0 off, 1 standard, 2 strong (same values as the noise cancelling setting). */
-    public QuietGate(int level) {
+    public QuietGate(int level, int rate) {
+        RATE = rate;
+        MAX = rate / 50;
+        MIN_LAG = rate / 363;
+        MAX_LAG = rate / 80;
+        hp1 = highPass(450f, rate);
+        hp2 = highPass(450f, rate);
+        hist = new float[MAX + MAX_LAG];
+        held = new short[MAX];
         floorGain = level >= 2 ? 0.03f : level == 1 ? 0.10f : 1f;
         openRatio = level >= 2 ? 2.2f : 1.8f;
         gain = floorGain;
@@ -100,7 +108,7 @@ public final class QuietGate {
         return y;
     }
 
-    private static float[] highPass(float hz) {
+    private static float[] highPass(float hz, int RATE) {
         double w = 2 * Math.PI * hz / RATE, cos = Math.cos(w), al = Math.sin(w) / 1.4142, a0 = 1 + al;
         return new float[]{(float) ((1 + cos) / 2 / a0), (float) (-(1 + cos) / a0), (float) ((1 + cos) / 2 / a0),
                 (float) (-2 * cos / a0), (float) ((1 - al) / a0)};
