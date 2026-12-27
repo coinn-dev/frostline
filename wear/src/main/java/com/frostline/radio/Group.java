@@ -58,15 +58,25 @@ final class Group {
 
     private final Runnable tick = this::tickRun;
     private void tickRun() {
-        if (s.linkedAny() && now() - lastSaid >= FriendWatch.HELLO_EVERY_MS - 5_000) hello(0);
+        boolean deep = deep();
+        if (s.linkedAny() && now() - lastSaid >= (deep ? FriendWatch.DEEP_HELLO_MS : FriendWatch.HELLO_EVERY_MS) - 5_000) hello(0);
         check();
         s.measure();
         s.trail.clock();
         shareDay(false);
         boolean apart = apart();
         mail.tick(apart, Prefs.get(s, Prefs.DATA), s.helping);
-        s.later(tick, (apart || s.helping) && Prefs.get(s, Prefs.DATA) != 0 && !Prefs.code(s).isEmpty() ? 60_000 : FriendWatch.HELLO_EVERY_MS);
+        s.later(tick, (apart || s.helping) && Prefs.get(s, Prefs.DATA) != 0 && !Prefs.code(s).isEmpty() ? 60_000 : deep ? FriendWatch.DEEP_TICK_MS : FriendWatch.HELLO_EVERY_MS);
     }
+
+    private long linkedAt, checkedAt;
+
+    /** Everybody is linked and nothing is going on: only the Bluetooth chip stays up. A call, a message or a lost friend wakes the watch. */
+    boolean deep() {
+        return watch.allLinked() && now() - linkedAt > FriendWatch.SETTLE_MS && !s.tracker.on && !s.helping && !s.trail.nav.active()
+                && !s.trail.closing() && meet.active(now()) == null && !mail.someoneFar();
+    }
+
     private boolean apart() { return watch.anyoneOut() || mail.someoneFar() || !s.linkedAny() && now() - startedAt > 60_000; }
 
     private void hello(int flags) { s.sendNote(Note.hello(id(), flags | (VoiceLib.OK ? Note.CAN_OPUS : 0)), 0); lastSaid = now(); }
@@ -76,6 +86,7 @@ final class Group {
     void heard(int id, boolean direct) { watch.heard(id, null, direct, now()); }
 
     void linked(int id, String name) {
+        linkedAt = now();
         watch.linked(id, name, now());
         hello(Note.ANSWER_ME);
         if (now() - dayAt > 60_000) shareDay(true);
@@ -92,7 +103,7 @@ final class Group {
     void place(int id, String name, double lat, double lon, double alt, int kmh) {
         watch.heard(id, name, false, now());
         watch.position(id, lat, lon, alt, now());
-        h.post(() -> { if (meet.position(id, lat, lon, 10, now())) arrived(name); });
+        h.post(() -> { if (meet.position(id, lat, lon, 10, now())) arrived(name); if (now() - checkedAt > 60_000) check(); });      // awake anyway
     }
 
     void me(Location l) {
@@ -119,6 +130,7 @@ final class Group {
     boolean isOut(int id) { return watch.isOut(id); }
 
     private void check() {
+        checkedAt = now();
         for (FriendWatch.Event e : watch.check(null, Float.NaN, now())) {
             boolean away = e.what == FriendWatch.What.OUT_OF_RANGE || e.what == FriendWatch.What.YOU_ARE_OUT_OF_RANGE;
             if (e.what == FriendWatch.What.BACK) for (Note n : bag.friendBack(e.rider, now())) send(n, e.rider);

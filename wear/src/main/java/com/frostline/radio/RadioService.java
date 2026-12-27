@@ -681,7 +681,8 @@ public class RadioService extends Service implements Tracker.Sink {
         }
         stopScan();
         linkedAt = SystemClock.elapsedRealtime();
-        long wait = RESCAN_EVERY_MS << Math.min(2, quietScans++);         // nobody new? look less often: 90 s, 3 min, 6 min
+        long wait = quietScans > 6 ? 900_000 : RESCAN_EVERY_MS << Math.min(2, quietScans);         // nobody new? look less often: 90 s, 3 min, 6 min, and 15 min after half an hour
+        quietScans++;
         later(glance, Prefs.saver(this) ? wait * 2 : wait);
     }
 

@@ -120,6 +120,15 @@ final class Trail implements Nav.Host {
 
     private boolean asked;
 
+    /** Within two and a quarter hours of closing time, and not warned yet. */
+    boolean closing() {
+        int close = Prefs.get(s, Prefs.CLOSE);
+        if (close == 0) return false;
+        Calendar c = Calendar.getInstance();
+        int left = close - c.get(Calendar.HOUR_OF_DAY) * 60 - c.get(Calendar.MINUTE);
+        return left > 0 && left <= 135;
+    }
+
     /** Once a minute or two. */
     void clock() {
         int close = Prefs.get(s, Prefs.CLOSE);

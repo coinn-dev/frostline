@@ -102,3 +102,9 @@ real topography behind. Buttons, rows and panels are the same rounded cap (`Key`
 - GPS: 3 s while somebody looks or directions run, 20 s on the move, a minute with nobody about, and nearly off after five minutes in one spot. The motion sensor wakes it.
 - The Wi-Fi link to other phones runs for ten minutes after losing somebody, then one minute in four, by the clock so both phones are on together.
 - Timers that matter in a pocket go through `Wake`, never a bare Handler.
+
+## Deep sleep (4.12)
+- Five minutes after everybody has a direct link, both apps leave the listening to the Bluetooth chip. It wakes them for a call, a message or a lost link.
+- No hellos every two minutes: Bluetooth itself says when a link goes. One every ten minutes is kept to be safe. Timers every 5 min, looks for new people every 15.
+- The phone's GPS drops to every 3 min, enough for "last seen here". Somebody looking brings it back at once.
+- Not while recording a day, following directions, meeting up, calling for help, with somebody missing or reached through a friend, or in the last two hours before the lifts close.

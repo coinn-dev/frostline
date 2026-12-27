@@ -22,6 +22,8 @@ public final class FriendWatch {
 
     /** Send a HELLO if nothing else has been sent for this long. */
     public static final long HELLO_EVERY_MS = 120_000;
+    /** Everybody has a direct link: Bluetooth itself says when somebody goes, so nobody needs a hello and the watch can sleep. */
+    public static final long DEEP_TICK_MS = 300_000, DEEP_HELLO_MS = 600_000, SETTLE_MS = 300_000;
     private static final long SILENT_MS = 300_000, AFTER_DROP_MS = 20_000;
     private static final long STOPPED_MS = 100_000, REMIND_MS = 10 * 60_000L, HISTORY_MS = 150_000;
     private static final int WEAK_IN = -88, WEAK_OUT = -82;
@@ -57,6 +59,13 @@ public final class FriendWatch {
     /** Heard over Bluetooth, directly or through somebody, and not lost since. */
     public synchronized boolean near(int id) { Rider r = friends.get(id); return r != null && r.heard >= 0 && !r.out && r.dropped < 0; }
     public synchronized boolean anyoneOut() { for (Rider r : friends.values()) if (r.out) return true; return false; }
+
+    /** Is every friend I know of on a direct link? Somebody reached through a friend still needs to hear from me. */
+    public synchronized boolean allLinked() {
+        int n = 0;
+        for (Rider r : friends.values()) { if (r.heard < 0) continue; if (!r.linked || r.out) return false; n++; }
+        return n > 0;
+    }
 
     public synchronized void linkLost(int id, long now) {
         Rider r = rider(id);

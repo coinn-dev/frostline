@@ -143,7 +143,7 @@ final class Watches {
 
     /** Between looks only the advert stays on, which the Bluetooth chip does by itself, so others can still find us. */
     static long lookEvery(boolean linked, int looks, long aloneMs) {
-        if (linked) return looks < 1 ? 90_000 : looks < 3 ? 180_000 : 360_000;
+        if (linked) return looks < 1 ? 90_000 : looks < 3 ? 180_000 : looks < 7 ? 360_000 : 900_000;
         return aloneMs < 600_000 ? 0 : aloneMs < 1_800_000 ? 45_000 : 90_000;     // 0: keep looking
     }
     private static final long LOOK_MS = 6_000;

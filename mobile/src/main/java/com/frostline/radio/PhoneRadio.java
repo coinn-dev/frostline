@@ -152,8 +152,10 @@ public final class PhoneRadio extends Service {
     /** GPS as seldom as will do: 3 s while somebody looks or directions run, 20 s on the move, a minute with nobody about, and off in one spot. */
     private long gpsEvery() {
         if (visible || guiding || now() < askedUntil && !(resting && now() - fixedAt < 120_000)) return 3_000;
-        if (resting) return motion != null ? 300_000 : 60_000;
+        if (resting) return motion != null ? 300_000 : deep() ? 180_000 : 60_000;
         boolean nobody = (watches == null || watches.count() == 0) && !mail.someoneFar();
+        // nobody has looked for me in ten minutes: often enough to say where I was last seen. A look brings it back at once
+        if (deep() && now() - askedUntil > 600_000) return 180_000;
         return nobody || getSystemService(PowerManager.class).isPowerSaveMode() ? 60_000 : 20_000;
     }
     private long gpsMs;
@@ -179,7 +181,7 @@ public final class PhoneRadio extends Service {
     /** Directions started or ended. */
     void guiding(boolean g) { if (h != null) h.post(() -> { if (g != guiding) { guiding = g; locate(); } }); }
 
-    private long askedUntil, lookedAt;
+    private long askedUntil = -600_000, lookedAt;
     private final Runnable rested = this::locate;
 
     /** The radio tab or the map is on screen: the nearest five say where they are, every 10 s. Any thread. */
@@ -228,6 +230,7 @@ public final class PhoneRadio extends Service {
             core.add(p);
             Friend f = friend(p.id, p.name);
             f.heard = now(); f.internet = false; f.colour = p.colour;
+            linkedAt = now();
             watch.linked(f.id, f.name, now());
             buzz(60);
             sayHello(Note.ANSWER_ME);
@@ -555,7 +558,8 @@ public final class PhoneRadio extends Service {
     // ---- keeping watch
     private final Runnable tick = new Runnable() {
         @Override public void run() {
-            if (now() - lastSent >= FriendWatch.HELLO_EVERY_MS) sayHello(0);
+            boolean deep = deep();
+            if (now() - lastSent >= (deep ? FriendWatch.DEEP_HELLO_MS : FriendWatch.HELLO_EVERY_MS)) sayHello(0);
             screen.post(() -> PhoneNav.of(PhoneRadio.this).clock());
             events();
             boolean apart = apart();
@@ -564,11 +568,23 @@ public final class PhoneRadio extends Service {
             boolean want = wifiTime(apart ? now() - apartSince : -1, wifi.lively(), System.currentTimeMillis()) && WifiAir.supported(PhoneRadio.this);
             if (want != wifiOn) { wifiOn = want; if (want) { core.add(wifiLink); wifi.start(); } else { core.remove(wifiLink); wifi.stop(); } }
             mail.tick(apart, data(PhoneRadio.this), false);
+            if (gpsEvery() != gpsMs) locate();
             show();
-            wake.later(this, visible || wifiOn ? 15_000 : apart ? 60_000 - System.currentTimeMillis() % 60_000 + 500 : 110_000);
+            wake.later(this, visible || wifiOn ? 15_000 : apart ? 60_000 - System.currentTimeMillis() % 60_000 + 500 : deep ? FriendWatch.DEEP_TICK_MS : 110_000);
         }
     };
-    private long apartSince;
+    private long apartSince, linkedAt;
+
+    /** Everybody is linked and nothing is going on: only the Bluetooth chip stays up. A call, a message or a lost friend wakes the phone. */
+    private boolean deep() {
+        return watch.allLinked() && now() - linkedAt > FriendWatch.SETTLE_MS && !visible && !guiding && meet.active(now()) == null && !mail.someoneFar() && !closing();
+    }
+    private boolean closing() {
+        int close = Store.sp(this).getInt("liftsClose", 0);
+        java.util.Calendar c = java.util.Calendar.getInstance();
+        int left = close - c.get(java.util.Calendar.HOUR_OF_DAY) * 60 - c.get(java.util.Calendar.MINUTE);
+        return close != 0 && left > 0 && left <= 135;
+    }
 
     /** The first ten minutes after losing somebody all the time, then one minute in four. By the clock, so two phones are on together. */
     static boolean wifiTime(long apartMs, boolean lively, long clock) { return apartMs >= 0 && (apartMs < 600_000 || lively || clock / 60_000 % 4 == 0); }
