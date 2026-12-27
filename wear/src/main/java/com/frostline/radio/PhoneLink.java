@@ -159,6 +159,9 @@ final class PhoneLink {
         } catch (Exception ignored) { }
     }
 
+    /** The group's day, for the phone's Days tab: it has no radio of its own switched on most of the time. */
+    static void pushDay(Context c) { put(c, "/group", Prefs.sp(c).getString("dayBoard", "")); }
+
     static void askZello(Context c) { put(c, "/askzello", ""); }
 
     static void reportZello(Context c, String state) { put(c, "/statezello", state); }

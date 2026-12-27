@@ -10,7 +10,7 @@ import java.nio.charset.StandardCharsets;
  */
 public final class Note {
     /** Bump only for changes old versions can't read. */
-    public static final byte HELLO = 1, MEET = 2, MEET_CLEAR = 3, ARRIVED = 4, QUICK = 5, ACK = 6, VOICE = 7, SEEN = 8;
+    public static final byte HELLO = 1, MEET = 2, MEET_CLEAR = 3, ARRIVED = 4, QUICK = 5, ACK = 6, VOICE = 7, SEEN = 8, DAY = 9;
     /** Flags in a HELLO, so a watch only uses what everyone listening understands. */
     public static final int CAN_OPUS = 1, CAN_LONG_RANGE = 2, RADIO_LEAVING = 4, ANSWER_ME = 8;
     /** Quick messages are sent as a number, so each watch can show its own wording. */
@@ -23,7 +23,7 @@ public final class Note {
     public final byte kind;
     public final int id;         // same id = same message, however many times it arrives
     public final int about;      // MEET_CLEAR, ARRIVED, ACK: the id it refers to. QUICK, MEET, SEEN: clock time, seconds
-    public final int value;      // QUICK: index into QUICK_TEXT. HELLO: flags
+    public final int value;      // QUICK: index into QUICK_TEXT. HELLO: flags. DAY: runs, see DayBoard
     public final int ageSeconds; // how old it was when sent
     public final double lat, lon; // NaN if none
     public final String name;    // MEET: name of the place, may be empty
@@ -67,7 +67,7 @@ public final class Note {
                 lat = b.getInt() / 1e7; lon = b.getInt() / 1e7;
                 if (Math.abs(lat) > 90 || Math.abs(lon) > 180) return null;
             }
-            if (kind < HELLO || kind == VOICE || kind > SEEN || (kind == SEEN && Double.isNaN(lat)) || (kind == MEET && Double.isNaN(lat))) return null;
+            if (kind < HELLO || kind == VOICE || kind > DAY || (kind == SEEN && Double.isNaN(lat)) || (kind == MEET && Double.isNaN(lat))) return null;
             if (kind == QUICK && value >= QUICK_TEXT.length) return null;
             byte[] n = new byte[Math.min(MAX_NAME, b.remaining())];
             b.get(n);

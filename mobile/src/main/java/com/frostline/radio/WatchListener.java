@@ -37,6 +37,10 @@ public class WatchListener extends WearableListenerService {
                 try { ZelloSetup.push(this); } catch (java.security.GeneralSecurityException | RuntimeException ignored) { }
             } else if ("/statezello".equals(path)) {
                 Store.sp(this).edit().putString("zState", m.getString("text", "")).apply();
+            } else if ("/group".equals(path)) {
+                DayBoard.merge(Store.sp(this), m.getString("text", ""));
+            } else if ("/close".equals(path)) {
+                Store.applyClose(this, m);
             } else if ("/version".equals(path)) {
                 WatchUpdate.reported(this, m);
             } else if ("/packs".equals(path)) {

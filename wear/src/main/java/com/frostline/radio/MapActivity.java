@@ -39,7 +39,10 @@ public class MapActivity extends Activity implements RadioService.MapListener, M
             seedCenter();
             if (getIntent().getBooleanExtra(EXTRA_LOAD, false)) onLoadMap();
         }
+        begin(getIntent(), 0);
     }
+
+    @Override protected void onNewIntent(Intent i) { super.onNewIntent(i); begin(i, 0); }
 
     @Override protected void onStart() {
         super.onStart();
@@ -116,6 +119,23 @@ public class MapActivity extends Activity implements RadioService.MapListener, M
 
     @Override public void onFind() {
         startActivity(new Intent(this, TalkToActivity.class).putExtra(TalkToActivity.EXTRA_FIND, true));
+    }
+
+    @Override public void onDirections() { startActivity(new Intent(this, DirectionsActivity.class)); }
+
+    @Override public void onGo(String name, double lat, double lon, int friend) {
+        RadioService s = RadioService.get();
+        if (s != null) s.trail.go(name, lat, lon, friend); else flash("Open the radio first");
+    }
+
+    /** From the phone's notification: the radio may still be starting. */
+    private void begin(Intent i, int tries) {
+        String to = i.getStringExtra("to");
+        if (to == null) return;
+        RadioService s = RadioService.get();
+        if (s != null) { i.removeExtra("to"); s.trail.go(to, i.getDoubleExtra("lat", 0), i.getDoubleExtra("lon", 0), 0); return; }
+        if (tries == 0) try { startForegroundService(new Intent(this, RadioService.class)); } catch (RuntimeException e) { return; }
+        if (tries < 20) mv.postDelayed(() -> begin(i, tries + 1), 300);
     }
 
     @Override public void onPickMap() {

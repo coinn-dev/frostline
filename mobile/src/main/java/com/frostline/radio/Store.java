@@ -81,6 +81,31 @@ final class Store {
         sp(c).edit().putInt("ground", m.getInt("ground")).putInt("accent", m.getInt("accent")).putLong("lookTs", m.getLong("ts")).apply();
     }
 
+    /** When the lifts close, minutes since midnight, 0 for no warning. The same on phone and watch. */
+    static void setClose(Context c, int min) {
+        long ts = System.currentTimeMillis();
+        sp(c).edit().putInt("liftsClose", min).putLong("closeTs", ts).remove("closeSaid").apply();
+        PutDataMapRequest r = PutDataMapRequest.create("/close");
+        r.getDataMap().putInt("min", min);
+        r.getDataMap().putLong("ts", ts);
+        Wearable.getDataClient(c).putDataItem(r.asPutDataRequest().setUrgent());
+    }
+    static void applyClose(Context c, DataMap m) {
+        if (m.getLong("ts") <= sp(c).getLong("closeTs", 0)) return;
+        sp(c).edit().putInt("liftsClose", m.getInt("min")).putLong("closeTs", m.getLong("ts")).remove("closeSaid").apply();
+    }
+
+    /** Starts directions on the watch. */
+    static void guideWatch(Context c, String to, double lat, double lon) {
+        PutDataMapRequest r = PutDataMapRequest.create("/goto");
+        r.getDataMap().putString("to", to);
+        r.getDataMap().putDouble("lat", lat);
+        r.getDataMap().putDouble("lon", lon);
+        r.getDataMap().putInt("hardest", PhoneNav.hardest(c));
+        r.getDataMap().putLong("ts", System.currentTimeMillis());
+        Wearable.getDataClient(c).putDataItem(r.asPutDataRequest().setUrgent());
+    }
+
     /** What the watch says it has: "file@timestamp". */
     static void applyWatchPacks(Context c, DataMap m) {
         ArrayList<String> l = m.getStringArrayList("files");

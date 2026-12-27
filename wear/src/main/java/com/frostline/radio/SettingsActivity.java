@@ -18,6 +18,7 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.util.List;
 import java.util.function.Supplier;
 
 /** Settings. Tap a row to change it; turn the bezel to scroll. */
@@ -78,8 +79,13 @@ public class SettingsActivity extends Activity {
             help.setTextColor(Ui.onColor(Ui.LIVE));
             list.addView(help);
             list.addView(WearList.button(c, "Messages", false, () -> startActivity(new Intent(c, MessagesActivity.class))));
+            RadioService now = RadioService.get();
+            if (now != null && now.replay.any()) list.addView(WearList.button(c, "Play last call", false, () -> { if (!now.playAgain()) Toast.makeText(c, "Somebody is talking", Toast.LENGTH_SHORT).show(); }));
+            list.addView(WearList.button(c, "Directions", false, () -> startActivity(new Intent(c, DirectionsActivity.class))));
             list.addView(WearList.button(c, "Find a friend", false, () -> startActivity(new Intent(c, TalkToActivity.class).putExtra(TalkToActivity.EXTRA_FIND, true))));
             row("Group code", () -> Prefs.code(c).isEmpty() ? "Not set" : Prefs.code(c), () -> startActivity(new Intent(c, CodeActivity.class)), 0);
+            list.addView(WearList.button(c, "Group today", false, () -> startActivity(new Intent(c, DayActivity.class))));
+            row("Lifts close", () -> LastLift.time(Prefs.get(c, Prefs.CLOSE)), () -> Trail.setClose(c, LastLift.next(Prefs.get(c, Prefs.CLOSE))), 0);
             choice("Call volume", Prefs.VOICE, VOLUMES);
             row("Colours", () -> Prefs.get(c, Prefs.DISPLAY) == 1 ? "Night, all red" : Look.groundName(Prefs.get(c, Prefs.GROUND)), this::openColours, Ui.ACCENT);
             if (Bridge.configured(c)) {
@@ -246,10 +252,34 @@ public class SettingsActivity extends Activity {
     }
 
     /** Pick a resort to look at. The one you are standing in opens by itself. */
+    private List<Atlas.Resort> found;
+
+    private void findResort() {
+        EditText e = new EditText(this);
+        e.setSingleLine();
+        e.setHint("Nozawa");
+        new AlertDialog.Builder(this).setTitle("Resort name").setView(e).setPositiveButton("Find", (d, w) -> {
+            found = e.getText().toString().trim().isEmpty() ? null : Atlas.find(this, e.getText().toString(), 12);
+            build();
+            sv.scrollTo(0, 0);
+        }).setNegativeButton("Cancel", null).show();
+        e.requestFocus();
+    }
+
     private void buildMaps() {
         Context c = this;
         list.addView(WearList.title(c, "Resort maps"));
-        for (PisteData.Pack k : PisteData.packs(c)) {
+        list.addView(WearList.button(c, "Find a resort", true, this::findResort));
+        RadioService s = RadioService.get();
+        android.location.Location me = s == null ? null : s.myFix();
+        List<PisteData.Pack> all = new java.util.ArrayList<>();
+        if (found != null) for (Atlas.Resort r : found) all.add(PisteData.pack(r));
+        else {
+            if (me != null) for (Atlas.Resort r : Atlas.near(c, me.getLatitude(), me.getLongitude(), 5)) if (Geo.metres(me.getLatitude(), me.getLongitude(), r.lat, r.lon) < 60_000) all.add(PisteData.pack(r));
+            all.addAll(PisteData.packs(c));
+        }
+        if (found != null && found.isEmpty()) list.addView(WearList.note(c, "No resort by that name"));
+        for (PisteData.Pack k : all) {
             boolean on = k.file.equals(PisteData.packFile);
             android.view.View v = WearList.button(c, k.name, on, () -> new Thread(() -> {
                 PisteData.loadPack(getApplicationContext(), k);
@@ -257,8 +287,8 @@ public class SettingsActivity extends Activity {
             }).start());
             list.addView(v);
         }
-        list.addView(WearList.note(c, "Any other resort: download it in the Frostline phone app"));
-        list.addView(WearList.note(c, "Map data \u00a9 OpenStreetMap contributors. Terrain: Terrain Tiles, Mapzen and sources"));
+        list.addView(WearList.note(c, "About 1,600 resorts in Japan, Australia, Italy, France and the US are on this watch. For other countries, use the phone app"));
+        list.addView(WearList.note(c, "Map data \u00a9 OpenStreetMap contributors, through OpenSkiMap. Terrain: Terrain Tiles, Mapzen and sources"));
     }
 
     static final String[] NOISE_NAMES = {"Off", "Standard", "Strong"};
@@ -417,8 +447,9 @@ final class WearList {
     }
 
     static TextView note(Context c, String t) {
-        TextView v = text(c, t, 13, Ui.T3, false);
+        TextView v = text(c, t, 13, Ui.T2, false);
         v.setGravity(Gravity.CENTER);
+        v.setBackground(flat(c, Ui.BG));         // a clearing in the pattern
         v.setPadding(dp(c, 8), dp(c, 8), dp(c, 8), dp(c, 8));
         return v;
     }
@@ -439,6 +470,27 @@ final class WearList {
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         lp.setMargins(0, dp(c, 2), 0, dp(c, 2));
         return lp;
+    }
+
+    /** Not a key: nothing happens when you press it, so it has no edge. */
+    private static GradientDrawable flat(Context c, int col) { GradientDrawable d = new GradientDrawable(); d.setColor(col); d.setCornerRadius(dp(c, 8)); return d; }
+
+    /** Something to read, on a block of its own so the pattern behind can't get between the letters. */
+    static LinearLayout panel(Context c, String big, String small) {
+        LinearLayout r = new LinearLayout(c);
+        r.setOrientation(LinearLayout.VERTICAL);
+        r.setBackground(flat(c, Ui.S1));
+        r.setPadding(dp(c, 16), dp(c, 11), dp(c, 14), dp(c, 13));
+        TextView a = text(c, big, 19, Ui.T1, true);
+        a.setTypeface(Ui.KEY);
+        r.addView(a);
+        if (!small.isEmpty()) {
+            TextView b = text(c, small, 14, Ui.T2, false);
+            b.setPadding(0, dp(c, 4), 0, 0);
+            r.addView(b);
+        }
+        r.setLayoutParams(lp(c));
+        return r;
     }
 
     /** A setting: small name, large value. The whole block is the button. */

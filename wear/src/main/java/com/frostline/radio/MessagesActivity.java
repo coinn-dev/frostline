@@ -40,7 +40,10 @@ public class MessagesActivity extends Activity {
         if (s == null) { list.addView(WearList.note(this, "Open the radio first")); return; }
         java.util.List<Group.Line> lines = s.group.lines();
         for (Group.Line l : lines.subList(0, Math.min(2, lines.size())))
-            list.addView(WearList.note(this, android.text.format.DateFormat.getTimeFormat(this).format(new java.util.Date(l.at)) + (l.who.isEmpty() ? " · " : " · " + l.who + ": ") + l.text));
+            list.addView(WearList.panel(this, l.text, (l.who.isEmpty() ? "" : l.who + ", ") + android.text.format.DateFormat.getTimeFormat(this).format(new java.util.Date(l.at))));
+        if (s.replay.any()) list.addView(WearList.row(this, "Play last call", s.replay::what, () -> {
+            if (!s.playAgain()) Toast.makeText(this, "Somebody is talking", Toast.LENGTH_SHORT).show();
+        }, 0));
         String w = s.group.waiting();
         if (!w.isEmpty()) list.addView(WearList.note(this, w + ". It sends when they are back in range"));
         if (s.group.meet.active(android.os.SystemClock.elapsedRealtime()) != null)

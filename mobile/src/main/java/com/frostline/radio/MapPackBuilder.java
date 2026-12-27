@@ -33,17 +33,16 @@ import java.util.Locale;
  * Builds an offline map pack on the phone, before the trip, and sends it to the watch:
  *  - runs, lifts, forest, water, roads, buildings and peaks from OpenStreetMap
  *  - a 128 x 128 terrain grid from the open Terrain Tiles set, or Open-Meteo if that is down
- *  - contour lines every 20 m, traced here with marching squares
  * The phone does all the heavy work; the watch only reads a small binary file.
  */
 final class MapPackBuilder {
     interface Progress { void step(String what); }
 
-    static final int GRID = 128, CONTOUR = 20;
+    static final int GRID = 128;
     static final double HALF_KM = 5.0;           // pack covers about 10 x 10 km
     static final int MAGIC = 0x464C5031;         // "FLP1"
 
-    static final class Result { File file; int runs, lifts, contours; boolean haveRuns; }
+    static final class Result { File file; int runs, lifts; boolean haveRuns; }
 
     private MapPackBuilder() { }
 
@@ -123,9 +122,6 @@ final class MapPackBuilder {
             elev = Terrain.openMeteo(lat0, lon0, lat1, lon1, GRID);     // second source
         }
 
-        pr.step("Contours");
-        List<float[]> contours = contours(elev, lat0, lon0, lat1, lon1, CONTOUR);
-
         pr.step("Packing");
         ByteArrayOutputStream bos = new ByteArrayOutputStream(512 * 1024);
         try (DataOutputStream out = new DataOutputStream(bos)) {
@@ -150,13 +146,8 @@ final class MapPackBuilder {
             out.writeDouble(lat1);
             out.writeDouble(lon1);
             for (short s : elev) out.writeShort(s);
-            out.writeInt(contours.size());
-            for (float[] seg : contours) {
-                out.writeShort((short) seg[0]);
-                for (int k = 1; k < 5; k++) out.writeFloat(seg[k]);
-            }
+            out.writeInt(0);                                   // height lines are traced when the map opens
         }
-        res.contours = contours.size();
         return bos.toByteArray();
     }
 
@@ -173,51 +164,6 @@ final class MapPackBuilder {
     static String slug(String s) {
         String x = s.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]+", "-").replaceAll("(^-|-$)", "");
         return x.isEmpty() ? "resort" : x;
-    }
-
-    // ------------------------------------------------------------ marching squares
-
-    /** Contour segments: {level, lat1, lon1, lat2, lon2}. */
-    static List<float[]> contours(short[] e, double lat0, double lon0, double lat1, double lon1, int step) {
-        int min = Integer.MAX_VALUE, max = Integer.MIN_VALUE;
-        for (short v : e) { min = Math.min(min, v); max = Math.max(max, v); }
-        List<float[]> out = new ArrayList<>();
-        double dy = (lat1 - lat0) / (GRID - 1), dx = (lon1 - lon0) / (GRID - 1);
-        for (int level = (int) Math.ceil(min / (double) step) * step; level <= max; level += step) {
-            for (int r = 0; r < GRID - 1; r++) {
-                for (int col = 0; col < GRID - 1; col++) {
-                    double a = e[r * GRID + col], b = e[r * GRID + col + 1];
-                    double cc = e[(r + 1) * GRID + col + 1], d = e[(r + 1) * GRID + col];
-                    int idx = (a >= level ? 1 : 0) | (b >= level ? 2 : 0) | (cc >= level ? 4 : 0) | (d >= level ? 8 : 0);
-                    if (idx == 0 || idx == 15) continue;
-                    // edge points: bottom (a-b), right (b-c), top (d-c), left (a-d); x = col, y = row
-                    double[] bot = {col + t(a, b, level), r}, rgt = {col + 1, r + t(b, cc, level)};
-                    double[] top = {col + t(d, cc, level), r + 1}, lft = {col, r + t(a, d, level)};
-                    double[][] segs;
-                    switch (idx) {
-                        case 1: case 14: segs = new double[][]{lft, bot}; break;
-                        case 2: case 13: segs = new double[][]{bot, rgt}; break;
-                        case 3: case 12: segs = new double[][]{lft, rgt}; break;
-                        case 4: case 11: segs = new double[][]{rgt, top}; break;
-                        case 6: case 9: segs = new double[][]{bot, top}; break;
-                        case 7: case 8: segs = new double[][]{lft, top}; break;
-                        case 5: segs = new double[][]{lft, top, bot, rgt}; break;
-                        case 10: segs = new double[][]{lft, bot, rgt, top}; break;
-                        default: segs = new double[0][];
-                    }
-                    for (int k = 0; k + 1 < segs.length; k += 2) {
-                        out.add(new float[]{level,
-                                (float) (lat0 + segs[k][1] * dy), (float) (lon0 + segs[k][0] * dx),
-                                (float) (lat0 + segs[k + 1][1] * dy), (float) (lon0 + segs[k + 1][0] * dx)});
-                    }
-                }
-            }
-        }
-        return out;
-    }
-
-    private static double t(double a, double b, double level) {
-        return a == b ? 0.5 : Math.max(0, Math.min(1, (level - a) / (b - a)));
     }
 
     // ------------------------------------------------------------ network
@@ -261,7 +207,7 @@ final class MapPackBuilder {
         int radius = (int) (HALF_KM * 1000 * 1.2);
         String at = "(around:" + radius + "," + lat + "," + lon + ");";
         String q = "[out:json][timeout:60];("
-                + "way[\"piste:type\"=\"downhill\"]" + at
+                + "way[\"piste:type\"~\"^(downhill|connection)$\"]" + at
                 + "way[\"aerialway\"][\"aerialway\"!=\"pylon\"][\"aerialway\"!=\"station\"]" + at
                 + "way[\"natural\"~\"^(wood|water)$\"]" + at + "way[\"landuse\"=\"forest\"]" + at
                 + "way[\"waterway\"~\"^(stream|river)$\"]" + at
@@ -361,13 +307,14 @@ final class MapPackBuilder {
         boolean closed = ll[0] == ll[n - 2] && ll[1] == ll[n - 1];
         String aw = t.get("aerialway"), natural = t.get("natural"), hw = t.get("highway"), ww = t.get("waterway");
         double tol, minArea = 0;
-        if ("downhill".equals(t.get("piste:type"))) {
+        if ("connection".equals(t.get("piste:type"))) { f.kind = 0; f.diff = 6; f.name = t.getOrDefault("piste:name", t.getOrDefault("name", "")); tol = 3; }
+        else if ("downhill".equals(t.get("piste:type"))) {
             f.kind = closed && !"no".equals(t.getOrDefault("area", "yes")) ? 6 : 0;
             f.diff = diff(t.getOrDefault("piste:difficulty", ""));
             tol = 3;
         } else if (aw != null && !aw.matches("pylon|station|goods|zip_line") && !closed) {
             f.kind = 1;
-            f.diff = aw.matches("gondola|cable_car|mixed_lift") ? 2 : "chair_lift".equals(aw) ? 1 : 0;
+            f.diff = aw.matches("gondola|cable_car|mixed_lift") ? 2 : "chair_lift".equals(aw) ? "no".equals(t.get("oneway")) ? 3 : 1 : 0;
             tol = 3;
         } else if (closed && ("wood".equals(natural) || "forest".equals(t.get("landuse")))) { f.kind = 2; tol = 14; minArea = 4000; f.name = ""; }
         else if (closed && "water".equals(natural)) { f.kind = 3; tol = 8; minArea = 1500; }

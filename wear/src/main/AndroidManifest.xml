@@ -52,7 +52,9 @@
         <activity android:name=".HelpActivity" android:exported="false" android:launchMode="singleTop" android:showWhenLocked="true" android:turnScreenOn="true" />
         <activity android:name=".CodeActivity" android:exported="false" />
         <activity android:name=".FindActivity" android:exported="false" />
-        <activity android:name=".MapActivity" android:exported="false" android:theme="@style/NoSwipe" />
+        <activity android:name=".DirectionsActivity" android:exported="false" />
+        <activity android:name=".DayActivity" android:exported="false" />
+        <activity android:name=".MapActivity" android:exported="false" android:launchMode="singleTop" android:theme="@style/NoSwipe" />
 
         <service
             android:name=".RadioService"
@@ -67,6 +69,8 @@
                 <data android:scheme="wear" android:host="*" android:pathPrefix="/look" />
                 <data android:scheme="wear" android:host="*" android:pathPrefix="/update" />
                 <data android:scheme="wear" android:host="*" android:pathPrefix="/zello" />
+                <data android:scheme="wear" android:host="*" android:pathPrefix="/goto" />
+                <data android:scheme="wear" android:host="*" android:pathPrefix="/close" />
             </intent-filter>
         </service>
     </application>

@@ -26,7 +26,7 @@ final class Prefs {
     // group
     static final String RELAY = "relay", AUTO_REPLY = "autoReply";
     static final String DISPLAY = "display", POWER = "power";
-    static final String GROUND = "ground", ACCENT = "accent", TALK_COLOR = "talkColor", BACKDROP = "background", DETAIL = "mapDetail", ZELLO = "zelloOn", RADIO_ON = "radioOn", DATA = "mobileData", AI_SLOW = "aiSlow";
+    static final String GROUND = "ground", ACCENT = "accent", TALK_COLOR = "talkColor", BACKDROP = "background", DETAIL = "mapDetail", ZELLO = "zelloOn", RADIO_ON = "radioOn", DATA = "mobileData", AI_SLOW = "aiSlow", HARDEST = "hardest", CLOSE = "liftsClose";
 
     static final int[] DELAY_MS = {0, 150, 300, 500};
     static final int[] MAXTALK_S = {15, 30, 60, 120, 0};   // 0 = no limit
@@ -56,7 +56,7 @@ final class Prefs {
             case SIZE: return 3;
             case MAXTALK: return 3;
             case HAPTIC: case TALK_TONE: case END_TONE: case WIND:
-            case GPS_RATE: case SHARE_POS: case AUTO_SEND: case RELAY: case AUTO_REPLY: case BACKDROP: return 1;
+            case HARDEST: case GPS_RATE: case SHARE_POS: case AUTO_SEND: case RELAY: case AUTO_REPLY: case BACKDROP: return 1;
             default: return 0;
         }
     }

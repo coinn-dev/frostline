@@ -47,7 +47,7 @@ public class PhoneActivity extends Activity {
     private String watchName;                         // null = not connected
     private final android.content.SharedPreferences.OnSharedPreferenceChangeListener onStore = (p, k) -> {
         // the watch confirmed a map, or its colours changed
-        if ("watchPacks".equals(k) || "accent".equals(k) || "ground".equals(k) || "watchVc".equals(k) || "watchWaiting".equals(k) || "updateSent".equals(k) || "zState".equals(k) || "zKey".equals(k)) runOnUiThread(this::build);
+        if ("watchPacks".equals(k) || "accent".equals(k) || "ground".equals(k) || "watchVc".equals(k) || "watchWaiting".equals(k) || "updateSent".equals(k) || "newVersion".equals(k) || "liftsClose".equals(k) || "dayBoard".equals(k) || "zState".equals(k) || "zKey".equals(k)) runOnUiThread(this::build);
     };
     private LinearLayout root;
     private EditText nameField;
@@ -97,6 +97,11 @@ public class PhoneActivity extends Activity {
 
     private boolean shown;
 
+    /** Twice a day at most, and only a few KB: is there a new version? */
+    private void lookForUpdate(boolean now) {
+        new Thread(() -> { AppUpdate.check(getApplicationContext(), now); if (now) runOnUiThread(this::build); }).start();
+    }
+
     @Override public void onRequestPermissionsResult(int code, String[] p, int[] r) { radio.answered(code); }
 
     @Override protected void onStop() {
@@ -104,6 +109,7 @@ public class PhoneActivity extends Activity {
         radio.stop();
         Store.sp(this).unregisterOnSharedPreferenceChangeListener(onStore);
         if (map != null) map.rest();
+        PhoneNav.of(this).changed = null;
         super.onStop();
     }
 
@@ -154,6 +160,9 @@ public class PhoneActivity extends Activity {
             getIntent().putExtra("taken", true);
             takeItinerary(getIntent());
         }
+        if (getIntent().getBooleanExtra("maps", false)) { getIntent().removeExtra("maps"); tab = MAPS; }
+        if (getIntent().getBooleanExtra("setup", false)) { getIntent().removeExtra("setup"); tab = SETUP; }
+        lookForUpdate(false);
         build();
         // conditions older than 3 hours refresh themselves when you open the app
         if (trip != null && !trip.isEmpty() && System.currentTimeMillis() - Store.sp(this).getLong("tripAt", 0) > 3 * 3600_000L) refreshTrip();
@@ -351,6 +360,7 @@ public class PhoneActivity extends Activity {
         tabs();
 
         stage = null;
+        PhoneNav.of(this).changed = null;
         boolean full = tab == RADIO || tab == MAPS;                     // these two are a picture first, edge to edge
         root.setPadding(dp(16), full ? 0 : dp(20), dp(16), dp(32));
         if (!full) {
@@ -467,10 +477,11 @@ public class PhoneActivity extends Activity {
     }
 
     private void daysTab() {
+        groupDay();
         LinearLayout card;
         List<Store.Ride> rides = Store.rides(this);
         if (rides.isEmpty()) {
-            card = card(null);
+            card = card(root.getChildCount() > 2 ? "Your days" : null);
             TextView t = text("Record a day on your watch: open the map and tap Record. When you stop, the day "
                     + "appears here, ready for Slopes.", 14, T2, REG);
             t.setLineSpacing(0, 1.3f);
@@ -478,13 +489,64 @@ public class PhoneActivity extends Activity {
         }
         boolean first = true;
         for (Store.Ride r : rides) {
-            dayCard(r, null);
+            dayCard(r, first && root.getChildCount() > 2 ? "Your days" : null);
             first = false;
         }
 
     }
 
+    /** Everybody's day, side by side. */
+    private void groupDay() {
+        List<DayBoard.Day> l = DayBoard.list(Store.sp(this));
+        if (l.isEmpty()) return;
+        LinearLayout card = card("Group today");
+        if (l.size() > 1) {
+            LinearLayout top = new LinearLayout(this);
+            top.setPadding(0, 0, 0, dp(14));
+            for (String[] b : DayBoard.best(l, false)) {
+                LinearLayout q = new LinearLayout(this);
+                q.setOrientation(LinearLayout.VERTICAL);
+                q.addView(text(b[2], 24, ACCENT_TEXT, KEY));
+                TextView who = text(b[0], 15, T1, MED);
+                who.setPadding(0, dp(4), 0, dp(2));
+                q.addView(who);
+                q.addView(text(b[1], 13, T2, REG));
+                top.addView(q, new LinearLayout.LayoutParams(0, -2, 1));
+            }
+            card.addView(top);
+        }
+        for (DayBoard.Day d : l) item(card, d.name, d.runs + (d.runs == 1 ? " run, " : " runs, ") + DayBoard.down(d.down, false) + " down, " + DayBoard.speed(d.kmh, false) + " top speed", null);
+        TextView n = text("Days recorded on a watch. They travel with the group's radio.", 13, T2, REG);
+        n.setPadding(0, dp(10), 0, dp(8));
+        card.addView(n);
+    }
+
+    private void appCard() {
+        LinearLayout card = card("Phone app");
+        String v = AppUpdate.ready(this);
+        int p = AppUpdate.percent;
+        card.addView(text(p >= 0 ? "Downloading, " + p + "%" : v == null ? "Version " + AppUpdate.mine(this) : "Version " + v + " is out", 20, T1, KEY));
+        TextView t = text(p >= 0 ? "Android asks before it installs." : v == null ? "Up to date. It looks for new versions by itself, twice a day." : "You have " + AppUpdate.mine(this) + ". The download is about 60 MB, so use Wi-Fi. Your watch is updated from here afterwards.", 14, T2, REG);
+        t.setLineSpacing(0, 1.3f);
+        t.setPadding(0, dp(6), 0, 0);
+        card.addView(t);
+        if (p >= 0) return;
+        card.addView(button(v == null ? "Look now" : "Update to " + v, v != null, b -> {
+            if (v == null) { Toast.makeText(this, "Looking", Toast.LENGTH_SHORT).show(); lookForUpdate(true); return; }
+            if (!getPackageManager().canRequestPackageInstalls()) {
+                Toast.makeText(this, "Allow Frostline to install its own updates, then come back", Toast.LENGTH_LONG).show();
+                startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.fromParts("package", getPackageName(), null)));
+                return;
+            }
+            new Thread(() -> {
+                String bad = AppUpdate.get(getApplicationContext(), q -> { if (q % 5 == 0) runOnUiThread(this::build); });
+                runOnUiThread(() -> { build(); if (bad != null) Toast.makeText(this, bad, Toast.LENGTH_LONG).show(); });
+            }).start();
+        }), gap(14));
+    }
+
     private void setupTab(String typed) {
+        if (AppUpdate.ready(this) != null || AppUpdate.percent >= 0) appCard();
         radio.settings(card("Radio"));
         LinearLayout card = card("You");
         TextView nl = label("Name");
@@ -530,6 +592,7 @@ public class PhoneActivity extends Activity {
         });
         card.addView(save, gap(20));
 
+        if (AppUpdate.ready(this) == null && AppUpdate.percent < 0) appCard();
         updateCard();
         friendsCard();
         colourCard();
@@ -700,33 +763,152 @@ public class PhoneActivity extends Activity {
         android.widget.FrameLayout f = new android.widget.FrameLayout(this);
         f.addView(map, new android.widget.FrameLayout.LayoutParams(-1, -1));
         TextView name = button(TrailMap.name().isEmpty() ? "Choose a resort" : TrailMap.name(), false, v -> {
-            List<TrailMap.Pack> ps = TrailMap.packs(this);
-            String[] n = new String[ps.size()];
-            for (int i = 0; i < n.length; i++) n[i] = ps.get(i).name;
-            new android.app.AlertDialog.Builder(this).setTitle("Show a map").setItems(n, (d, i) -> map.open(ps.get(i))).show();
+            chooseMap();
         });
         map.changed = () -> name.setText((TrailMap.name().isEmpty() ? "Choose a resort" : TrailMap.name()).toUpperCase(Locale.ROOT));
         android.widget.FrameLayout.LayoutParams at = new android.widget.FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.START);
         at.setMargins(dp(10), dp(10), dp(10), 0);
         f.addView(name, at);
         LinearLayout keys = new LinearLayout(this);
-        TextView me = button("Me", true, v -> { if (!map.me()) Toast.makeText(this, "You aren't on this map, or GPS hasn't found you yet", Toast.LENGTH_LONG).show(); });
+        TextView me = button("Me", false, v -> { if (!map.me()) Toast.makeText(this, "You aren't on this map, or GPS hasn't found you yet", Toast.LENGTH_LONG).show(); });
         LinearLayout.LayoutParams gap = new LinearLayout.LayoutParams(-2, -2);
         gap.setMarginStart(dp(8));
         keys.addView(button("Resort", false, v -> map.resort()));
         keys.addView(me, gap);
+        LinearLayout.LayoutParams g2 = new LinearLayout.LayoutParams(-2, -2);
+        g2.setMarginStart(dp(8));
+        keys.addView(button("Go to", true, v -> goTo()), g2);
         at = new android.widget.FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.END);
         at.setMargins(0, 0, dp(10), dp(10));
         f.addView(keys, at);
+
+        LinearLayout way = new LinearLayout(this);                   // the next turn, over the map
+        way.setGravity(Gravity.CENTER_VERTICAL);
+        way.setPadding(dp(16), dp(12), dp(10), dp(12));
+        GradientDrawable plate = new GradientDrawable();
+        plate.setColor(S1);
+        plate.setCornerRadius(dp(16));
+        way.setBackground(plate);
+        TurnView arrow = new TurnView(this);
+        way.addView(arrow, new LinearLayout.LayoutParams(dp(38), dp(44)));
+        LinearLayout words = new LinearLayout(this);
+        words.setOrientation(LinearLayout.VERTICAL);
+        words.setPadding(dp(14), 0, dp(8), 0);
+        TextView far = text("", 26, T1, KEY), next = text("", 17, T1, MED), sum = text("", 14, T2, REG);
+        words.addView(far);
+        words.addView(next);
+        next.setPadding(0, dp(3), 0, 0);
+        sum.setPadding(0, dp(4), 0, 0);
+        words.addView(sum);
+        way.addView(words, new LinearLayout.LayoutParams(0, -2, 1));
+        way.addView(button("Stop", false, v -> PhoneNav.of(this).stop()));
+        way.setOnClickListener(v -> steps());
+        at = new android.widget.FrameLayout.LayoutParams(-1, -2, Gravity.TOP);
+        at.setMargins(dp(10), dp(10), dp(10), 0);
+        f.addView(way, at);
+        Nav n = PhoneNav.of(this).nav;
+        Runnable show = () -> {
+            boolean on = n.active();
+            way.setVisibility(on ? View.VISIBLE : View.GONE);
+            name.setVisibility(on ? View.GONE : View.VISIBLE);
+            if (on) {
+                far.setText(n.far().isEmpty() ? n.title() : n.far());
+                next.setText(n.far().isEmpty() ? "" : n.title());
+                next.setVisibility(n.far().isEmpty() ? View.GONE : View.VISIBLE);
+                sum.setText("To " + n.to() + (n.sum().isEmpty() ? "" : ". " + n.sum()));
+                arrow.set(n.turn(), n.far().isEmpty() ? T3 : ACCENT_TEXT);
+            }
+            map.invalidate();
+        };
+        PhoneNav.of(this).changed = show;
+        show.run();
+        map.tapped = this::place;
         stage(f);
+    }
+
+    /** Every step of the way, to read before setting off. */
+    private void steps() {
+        Guide.Follow f = PhoneNav.of(this).nav.follow();
+        if (f == null) return;
+        String[] s = new String[f.r.steps.size() - f.step];
+        for (int i = 0; i < s.length; i++) {
+            Guide.Step k = f.r.steps.get(f.step + i);
+            s[i] = Guide.say(k, f.step + i == 0) + (k.kind == Guide.WALK ? "" : ", " + Guide.far(k.len) + (k.kind == Guide.RUN && !k.name.isEmpty() && k.diff > 0 ? ", " + (k.diff == 5 ? "ungroomed" : Guide.GRADE[Guide.hard(Guide.RUN, k.diff)].toLowerCase(Locale.ROOT)) : ""));
+        }
+        new android.app.AlertDialog.Builder(this).setTitle("To " + f.r.to).setItems(s, null).setPositiveButton("OK", null).show();
+    }
+
+    private static final String CARE = "This is the map's way. It can't know which lifts and runs are open, or avalanche danger. Follow the signs.";
+
+    /** Something on the map was tapped, or picked from a list. */
+    private void place(TrailMap.Place p) {
+        List<String> what = new java.util.ArrayList<>();
+        List<Runnable> does = new java.util.ArrayList<>();
+        what.add("Take me there");
+        does.add(() -> { PhoneNav.of(this).go(p.name, p.lat, p.lon, p.friend); if (!map.me()) Toast.makeText(this, "Starts once GPS has found you", Toast.LENGTH_LONG).show(); careOnce(); });
+        if (watchName != null) { what.add("Show the way on my watch"); does.add(() -> { Store.guideWatch(this, p.name, p.lat, p.lon); Toast.makeText(this, "Sent to your watch", Toast.LENGTH_SHORT).show(); careOnce(); }); }
+        if (PhoneRadio.on != null && p.friend == 0) { what.add("Everyone meet here"); does.add(() -> { PhoneRadio.on.meetAt(p.name, p.lat, p.lon); Toast.makeText(this, "Sent to the group", Toast.LENGTH_SHORT).show(); }); }
+        new android.app.AlertDialog.Builder(this).setTitle(p.name).setItems(what.toArray(new String[0]), (d, i) -> does.get(i).run()).show();
+    }
+    private void careOnce() {
+        if (Store.sp(this).getBoolean("cared", false)) return;
+        new android.app.AlertDialog.Builder(this).setTitle("Before you follow it").setMessage(CARE + " To be told about turns with the phone in your pocket, turn the radio on.")
+                .setPositiveButton("OK", (d, w) -> Store.sp(this).edit().putBoolean("cared", true).apply()).show();
+    }
+
+    private void goTo() {
+        List<String> what = new java.util.ArrayList<>();
+        List<Runnable> does = new java.util.ArrayList<>();
+        PhoneRadio s = PhoneRadio.on;
+        Note m = s == null ? null : s.meetPoint();
+        if (m != null) { TrailMap.Place p = new TrailMap.Place(); p.name = m.name.isEmpty() ? "Meeting point" : m.name; p.lat = m.lat; p.lon = m.lon; what.add(p.name); does.add(() -> place(p)); }
+        if (s != null) for (PhoneRadio.Friend f : s.friends()) if (!Double.isNaN(f.lat)) { TrailMap.Place p = new TrailMap.Place(); p.name = f.name; p.lat = f.lat; p.lon = f.lon; p.friend = f.id; what.add(f.name); does.add(() -> place(p)); }
+        what.add("A lift"); does.add(() -> pickPlace(true));
+        what.add("A run"); does.add(() -> pickPlace(false));
+        what.add("Hardest run: " + PhoneNav.HARDEST[PhoneNav.hardest(this)]);
+        does.add(() -> new android.app.AlertDialog.Builder(this).setTitle("Hardest run to use").setSingleChoiceItems(PhoneNav.HARDEST, PhoneNav.hardest(this), (d, i) -> {
+            Store.sp(this).edit().putInt("hardest", i).apply();
+            PhoneNav.of(this).nav.again();
+            d.dismiss();
+        }).show());
+        new android.app.AlertDialog.Builder(this).setTitle("Directions to").setItems(what.toArray(new String[0]), (d, i) -> does.get(i).run()).show();
+    }
+    private void pickPlace(boolean lifts) {
+        List<TrailMap.Place> l = TrailMap.places(lifts);
+        String[] n = new String[l.size()];
+        for (int i = 0; i < n.length; i++) n[i] = l.get(i).name;
+        android.app.AlertDialog.Builder b = new android.app.AlertDialog.Builder(this).setTitle(lifts ? "Which lift?" : "Which run?");
+        if (n.length == 0) b.setMessage("This map has no names. Tap a friend, or drop a meeting point instead."); else b.setItems(n, (d, i) -> place(l.get(i)));
+        b.show();
+    }
+
+    /** Which way next, drawn. */
+    static final class TurnView extends View {
+        private final android.graphics.Paint p = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        private final android.graphics.Path q = new android.graphics.Path();
+        private int way, col;
+        TurnView(android.content.Context c) { super(c); p.setStyle(android.graphics.Paint.Style.STROKE); p.setStrokeCap(android.graphics.Paint.Cap.ROUND); p.setStrokeJoin(android.graphics.Paint.Join.ROUND); }
+        void set(int way, int col) { this.way = way; this.col = col; setContentDescription(way < 0 ? "Left" : way > 0 ? "Right" : "Straight on"); invalidate(); }
+        @Override protected void onDraw(android.graphics.Canvas c) {
+            float x = getWidth() / 2f, y = getHeight() / 2f, h = Math.min(x, y) * 0.82f, d = way < 0 ? -1 : 1;
+            p.setColor(col);
+            p.setStrokeWidth(h * 0.30f);
+            q.reset();
+            if (way == 0) { q.moveTo(x, y + h); q.lineTo(x, y - h * 0.9f); q.moveTo(x - h * 0.6f, y - h * 0.3f); q.lineTo(x, y - h * 0.95f); q.lineTo(x + h * 0.6f, y - h * 0.3f); }
+            else {
+                q.moveTo(x - d * h * 0.6f, y + h); q.lineTo(x - d * h * 0.6f, y - h * 0.05f); q.quadTo(x - d * h * 0.6f, y - h * 0.45f, x - d * h * 0.2f, y - h * 0.45f); q.lineTo(x + d * h * 0.85f, y - h * 0.45f);
+                q.moveTo(x + d * h * 0.3f, y - h); q.lineTo(x + d * h * 0.9f, y - h * 0.45f); q.lineTo(x + d * h * 0.3f, y + h * 0.1f);
+            }
+            c.drawPath(q, p);
+        }
     }
 
     boolean light() { return Look.lum(BG) > 0.4; }
 
     private void mapsCard() {
-        LinearLayout card = card("Maps for the watch");
-        TextView t = text("The resorts below are already on your watch and need no signal. For any other resort, "
-                + "find it here at home and send it across.", 14, T2, REG);
+        LinearLayout card = card("Resorts");
+        TextView t = text("About 1,600 ski resorts in Japan, Australia, Italy, France and the US are in this app and on your watch. No signal needed. "
+                + "For other countries, find the resort here at home and send it across.", 14, T2, REG);
         t.setLineSpacing(0, 1.3f);
         card.addView(t);
 
@@ -781,46 +963,102 @@ public class PhoneActivity extends Activity {
         TextView go = button("Find", false, v -> {
             String s = q.getText().toString().trim();
             if (s.isEmpty()) return;
-            new Thread(() -> {
-                try {
-                    List<String[]> r = MapPackBuilder.search(s + " ski");
-                    runOnUiThread(() -> { found = r; build(); });
-                } catch (Exception e) {
-                    runOnUiThread(() -> Toast.makeText(this, "Search needs internet", Toast.LENGTH_SHORT).show());
-                }
-            }).start();
+            asked = s;
+            found = null;
+            known = Atlas.find(this, s, 15);
+            if (known.isEmpty()) online(s); else build();
         });
+        if (!asked.isEmpty()) q.setText(asked);
+        q.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
+        q.setOnEditorActionListener((v, id, e) -> { go.performClick(); return true; });
         LinearLayout.LayoutParams gp = new LinearLayout.LayoutParams(-2, -2);
         gp.setMargins(dp(8), 0, 0, 0);
         sr.addView(go, gp);
         card.addView(sr);
+        if (known != null) {
+            for (Atlas.Resort r : known) atlasRow(card, r);
+            if (!known.isEmpty() && found == null) item(card, "Not the one?", "Look online for " + asked, "SEARCH", v -> online(asked));
+        }
         if (found != null) {
             if (found.isEmpty()) card.addView(text("Nothing found. Try the resort's full name.", 13, T2, REG));
             for (String[] f : found) resortRow(card, f[0], "Search result", f[1], f[2]);
         }
 
-        card.addView(label("Built in. Tap one to see it above"));
+        TrailMap.Pack cur = TrailMap.current();
+        if (cur != null && cur.atlas != null && cur.atlas.high < 6 && cur.atlas.wide < 6) item(card, "More detail for " + cur.name, "Adds forest, water, roads and buildings. Needs internet", "GET", v -> download(cur.name, cur.lat, cur.lon));
+        card.addView(label("Popular"));
         for (String[] r : RESORTS) resortRow(card, r[0], r[1] + ", built in", r[2], r[3]);
-        TextView credit = text("Map data \u00a9 OpenStreetMap contributors. Terrain: Terrain Tiles, Mapzen and sources.", 12, T3, REG);
+        TextView credit = text("Map data \u00a9 OpenStreetMap contributors, resort list from OpenSkiMap. Terrain: Terrain Tiles, Mapzen and sources.", 12, T3, REG);
         credit.setPadding(0, dp(12), 0, 0);
         card.addView(credit);
     }
 
+    private String asked = "";
+    private List<Atlas.Resort> known;
+
+    private void online(String s) {
+        new Thread(() -> {
+            try {
+                List<String[]> r = MapPackBuilder.search(s + " ski");
+                runOnUiThread(() -> { found = r; build(); });
+            } catch (Exception e) {
+                runOnUiThread(() -> Toast.makeText(this, "Not in the app's list. Searching further needs internet", Toast.LENGTH_LONG).show());
+            }
+        }).start();
+    }
+
+    /** Any resort at all, by name. Nearest first until something is typed. */
+    private void chooseMap() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(8), dp(20), 0);
+        EditText e = new EditText(this);
+        e.setSingleLine();
+        e.setHint("Resort name");
+        android.widget.ListView l = new android.widget.ListView(this);
+        box.addView(e);
+        box.addView(l, new LinearLayout.LayoutParams(-1, dp(340)));
+        android.app.AlertDialog d = new android.app.AlertDialog.Builder(this).setTitle("Show a resort").setView(box).setNegativeButton("Close", null).create();
+        List<TrailMap.Pack> shown = new java.util.ArrayList<>();
+        Runnable fill = () -> {
+            String t = e.getText().toString().trim();
+            shown.clear();
+            List<String> n = new java.util.ArrayList<>();
+            android.location.Location me = map.here();
+            if (t.isEmpty()) {
+                if (me != null) for (Atlas.Resort r : Atlas.near(this, me.getLatitude(), me.getLongitude(), 6)) if (Geo.metres(me.getLatitude(), me.getLongitude(), r.lat, r.lon) < 100_000) { shown.add(TrailMap.pack(r)); n.add(r.name + "\n" + r.where); }
+                for (TrailMap.Pack k : TrailMap.packs(this)) { shown.add(k); n.add(k.name); }
+            } else for (Atlas.Resort r : Atlas.find(this, t, 30)) { shown.add(TrailMap.pack(r)); n.add(r.name + "\n" + (r.local.isEmpty() ? "" : r.local + ", ") + r.where); }
+            l.setAdapter(new android.widget.ArrayAdapter<>(this, android.R.layout.simple_list_item_1, n));
+        };
+        e.addTextChangedListener(new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) { }
+            @Override public void onTextChanged(CharSequence s, int a, int b, int c) { fill.run(); }
+            @Override public void afterTextChanged(android.text.Editable s) { }
+        });
+        l.setOnItemClickListener((p, v, i, id) -> { map.open(shown.get(i)); d.dismiss(); });
+        fill.run();
+        d.show();
+    }
+
+    private void atlasRow(LinearLayout card, Atlas.Resort r) {
+        boolean rich = r.rich.equals(r.name);
+        item(card, r.name, (r.local.isEmpty() ? "" : r.local + "\n") + r.where + (r.runs == 0 ? "\nIts runs aren't drawn yet" + (r.lifts == 0 ? "" : ", only the lifts") : ""), "SHOW", v -> {
+            TrailMap.Pack k = TrailMap.pack(r);
+            if (rich) for (TrailMap.Pack q : TrailMap.packs(this)) if (q.name.equals(r.name)) k = q;
+            map.open(k);
+            scroll.smoothScrollTo(0, 0);
+        });
+    }
+
+    /** region "built in": tapping shows it. Anything else has to be downloaded first, and then goes to the watch as well. */
     private void resortRow(LinearLayout card, String name, String region, String lat, String lon) {
-        boolean here = region.endsWith("built in");
         double la = Double.parseDouble(lat), lo = Double.parseDouble(lon);
-        LinearLayout r = item(card, name, region, !here ? null : v -> {
+        if (!region.endsWith("built in")) { item(card, name, region, "DOWNLOAD", v -> download(name, la, lo)); return; }
+        item(card, name, region.replace(", built in", ""), "SHOW", v -> {
             for (TrailMap.Pack k : TrailMap.packs(this)) if (k.name.equals(name)) map.open(k);
             scroll.smoothScrollTo(0, 0);
         });
-        TextView t = text(here ? "SEND" : "DOWNLOAD", 16, ACCENT_TEXT, KEY);
-        t.setGravity(Gravity.CENTER);
-        t.setMinHeight(dp(48));
-        t.setPadding(dp(18), 0, dp(2), 0);
-        t.setContentDescription((here ? "Send " : "Download ") + name + (here ? " to the watch" : ""));
-        t.setOnClickListener(v -> download(name, la, lo));
-        r.setPadding(0, dp(6), 0, dp(6));
-        r.addView(t);
     }
 
     private void download(String name, double lat, double lon) {
@@ -835,7 +1073,9 @@ public class PhoneActivity extends Activity {
                 if (r == null) r = MapPackBuilder.build(getApplicationContext(), name, lat, lon,
                         step -> { busyStep = step; runOnUiThread(this::build); });
                 Store.addPack(this, name, r.file.getName(), r.runs, r.lifts);
-msg = !r.haveRuns ? name + ": terrain sent, but the trail server is busy. Download again later for the runs"
+                String file = r.file.getName();
+                runOnUiThread(() -> { if (map != null) for (TrailMap.Pack k : TrailMap.packs(this)) if (k.file.equals(file)) map.open(k); });
+                msg = !r.haveRuns ? name + ": terrain sent, but the trail server is busy. Download again later for the runs"
                         : r.runs == 0 ? name + " sent, but no runs are mapped there" : name + " downloaded, sending to your watch";
             } catch (Exception e) {
                 msg = "Couldn't download " + name + ". Check your internet and try again.";

@@ -171,8 +171,9 @@ public class RadioService extends Service implements Tracker.Sink {
     public static void setMapListener(MapListener l) {
         mapListener = l;
         RadioService s = instance;
-        if (s != null) s.tracker.watch(l != null);
+        if (s != null) s.tracker.watch(l != null || s.trail.nav.active());
     }
+    static boolean mapOpen() { return mapListener != null; }
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService io = Executors.newSingleThreadExecutor();
@@ -219,6 +220,8 @@ public class RadioService extends Service implements Tracker.Sink {
     private volatile Seal seal;               // null = open channel, no group code
     Bridge bridge;                            // to Zello; idle unless switched on
     Group group;                              // who is in range, messages, the meeting point
+    Trail trail;                              // directions, and when the lifts close
+    final Replay replay = new Replay();
     private long lastPosSent;
 
     // ================================================================ lifecycle
@@ -237,6 +240,7 @@ public class RadioService extends Service implements Tracker.Sink {
         tracker = new Tracker(this, this);
         bridge = new Bridge(this);
         group = new Group(this, main);
+        trail = new Trail(this, main);
         Cleaner.load(this, Prefs.sp(this));
         seal = Prefs.seal(this);
         registerReceiver(battery, new android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED));
@@ -299,7 +303,7 @@ public class RadioService extends Service implements Tracker.Sink {
 
     private boolean fgLoc;
 
-    private void startFg() {
+    void startFg() {
         // Location is declared whenever allowed: it lets the watch answer "where are you?" with the screen off.
         boolean loc = checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED;
         int radio = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE;
@@ -326,6 +330,8 @@ public class RadioService extends Service implements Tracker.Sink {
         telling.set(false);                                 // a waiting screen update was just thrown away: let the next one through
         if (helpLock.isHeld()) helpLock.release();
         stopLive();
+        trail.stop();
+        replay.stop();
         bridge.apply(false);
         if (wasTracking) setTracking(false);
         dropAll();
@@ -408,7 +414,9 @@ public class RadioService extends Service implements Tracker.Sink {
         } else {
             tracker.stop();
             saveRide(Prefs.get(this, Prefs.AUTO_SEND) == 1);
+            group.shareDay(true);
         }
+        trail.locate();
         startFg();
         publish();
         notifyMap();
@@ -433,6 +441,7 @@ public class RadioService extends Service implements Tracker.Sink {
 
     @Override public void onFix(Location l) {
         group.me(l);
+        trail.fix(l);
         notifyMap();
         long now = SystemClock.uptimeMillis();
         long every = Prefs.saver(this) ? POS_EVERY_MS * 2 : POS_EVERY_MS;
@@ -473,7 +482,10 @@ public class RadioService extends Service implements Tracker.Sink {
     private long liveUntil, beaconUntil, lastFindBuzz;
     private boolean liveOn;
 
-    private final android.location.LocationListener liveGps = l -> { liveFix = l; group.me(l); notifyMap(); };
+    private final android.location.LocationListener liveGps = l -> { liveFix = l; group.me(l); if (!trail.nav.active()) trail.fix(l); notifyMap(); };
+
+    /** A position asked for by the directions. */
+    void guided(Location l) { liveFix = l; group.me(l); notifyMap(); }
 
     /** GPS for a short while without recording a day. Main thread. */
     void live(long ms) {
@@ -1349,6 +1361,7 @@ public class RadioService extends Service implements Tracker.Sink {
 
     private void beginRx(int origin, String name, int color, int sport, int s, boolean priv) {
         rxLock.acquire(150_000);
+        replay.begin(name);
         ear.begin();
         rxLastSeq = s;
         lastRxAt = SystemClock.uptimeMillis();
@@ -1380,8 +1393,22 @@ public class RadioService extends Service implements Tracker.Sink {
     private void playAudio(byte[] buf, int off, int len, boolean note) {
         synchronized (ear) {
             int n = ear.unpack(buf, off, len, note);
-            if (n > 0) speaker.add(ear.pcm, n);
+            if (n > 0) { speaker.add(ear.pcm, n); replay.add(buf, off, len, note, n); }
         }
+    }
+
+    /** The last voices again. false: somebody is talking, or there is nothing yet. */
+    boolean playAgain() {
+        if (rx || tx || !replay.any()) return false;
+        rxLock.acquire(40_000);
+        int lvl = Prefs.get(this, Prefs.VOICE);
+        main.removeCallbacks(restoreVolume);
+        if (lvl > 0) raiseVolume();
+        speaker.hush();
+        Listen l = new Listen(lvl);
+        speaker.begin(listen = l, 0, Prefs.get(this, Prefs.SPEAKER) == 1, () -> main.post(() -> main.postDelayed(restoreVolume, 500)));
+        replay.play(speaker, l);
+        return true;
     }
 
     /** A piece of somebody's voice, in either format. */
@@ -1512,6 +1539,7 @@ public class RadioService extends Service implements Tracker.Sink {
             talkNo++;
         }
         testing = false;
+        replay.stop();
         speaker.hush();
         txTarget = talkTarget != 0 ? talkTarget : replying() ? replyTo : 0;
         replyUntil = 0;
@@ -1625,6 +1653,7 @@ public class RadioService extends Service implements Tracker.Sink {
             talkNo++;
         }
         testing = true;
+        replay.stop();
         speaker.hush();
         tape.clear();
         txStartAt = SystemClock.uptimeMillis();
@@ -1883,6 +1912,19 @@ public class RadioService extends Service implements Tracker.Sink {
     void tellGroup(String title, String text) { alert(13, title, text, false, new Intent(this, MessagesActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); }
 
     void changed() { publish(); notifyMap(); }
+
+    /** Directions and closing time: quiet, because the wrist has felt its own buzz. */
+    void tellWay(String title, String text) {
+        NotificationManager nm = getSystemService(NotificationManager.class);
+        NotificationChannel c = new NotificationChannel("way", "Directions", NotificationManager.IMPORTANCE_DEFAULT);
+        c.enableVibration(false);
+        c.setSound(null, null);
+        nm.createNotificationChannel(c);
+        nm.notify(14, new Notification.Builder(this, "way").setSmallIcon(R.drawable.ic_stat_radio).setContentTitle(title).setContentText(text).setStyle(new Notification.BigTextStyle().bigText(text))
+                .setContentIntent(PendingIntent.getActivity(this, 14, new Intent(this, MapActivity.class), PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT)).setAutoCancel(true).build());
+    }
+    void clearWay() { getSystemService(NotificationManager.class).cancel(14); }
+    void feel(long[] pattern) { if (vibrator != null && vibrator.hasVibrator()) vibrator.vibrate(VibrationEffect.createWaveform(pattern, -1)); }
 
     private void sendAll(byte[] f, Peer except, boolean voice) {
         for (Peer p : peers) if (p != except) p.box.put(f, voice);

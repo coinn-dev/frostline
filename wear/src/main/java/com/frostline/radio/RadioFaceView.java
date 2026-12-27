@@ -9,6 +9,8 @@ import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 
 /**
@@ -119,7 +121,7 @@ public class RadioFaceView extends View {
         float ky = cy + R * 0.005f;
         topEdge = ky - kh - R * 0.03f;
         bottomEdge = ky + kh + R * 0.11f;
-        android.graphics.Bitmap bd = Ui.backdrop(getWidth(), getHeight());
+        android.graphics.Bitmap bd = Ui.backdrop(getWidth(), getHeight(), wells(), Prefs.saver(getContext()));
         if (bd != null) c.drawBitmap(bd, 0, 0, null); else c.drawColor(Ui.BG);
         long now = SystemClock.uptimeMillis();
         boolean linked = s != null && s.peers > 0, tx = s != null && s.tx, rx = s != null && s.rx;
@@ -129,7 +131,7 @@ public class RadioFaceView extends View {
         p.setColor(Ui.BG);
         float ph = 0.56f, lw = linked && s.targeted ? 0.66f : 0.46f;
         c.drawRoundRect(cx - R * lw, cy - R * 1.1f, cx + R * lw, cy - R * ph, R * 0.05f, R * 0.05f, p);
-        halo(c, clock() + (channel != 1 ? " · " + Ui.ch(channel) : "") + (s != null && s.zello == 2 ? " · ZELLO" : ""), cx, cy - R * 0.855f, R * 0.085f, Ui.T1, Ui.MONO_B, R * 0.92f);
+        halo(c, clock() + (channel != 1 ? " · " + Ui.ch(channel) : "") + (s != null && s.zello == 2 ? " · ZELLO" : ""), cx + aside() * R, cy - R * 0.855f, R * 0.085f, Ui.T1, Ui.MONO_B, R * 0.92f);
         String to = !linked ? s == null || s.state == RadioService.OFF ? "RADIO OFF" : s.standby ? "OUT OF RANGE" : "NO FRIENDS YET" : s.replying ? "↩ " + Ui.call(s.targetName) : "→ " + (s.targeted ? Ui.call(s.targetName) : "ALL");
         float y2 = cy - R * 0.69f;
         float w = halo(c, to, cx, y2, R * 0.15f, keyDown == 3 || (linked && s.replying) ? Ui.ACCENT_TEXT : linked ? Ui.T1 : Ui.T2, Ui.MONO_B, R * 1.05f);
@@ -203,7 +205,9 @@ public class RadioFaceView extends View {
 
         // ---- bottom: two keys
         float by = cy + R * 0.735f, bh = R * 0.15f, bw = R * 0.46f, gap = R * 0.025f;
-        small(c, cx - gap - bw, by - bh, cx - gap, by + bh, "MAP", s != null && s.tracking, keyDown == 1);
+        RadioService way = RadioService.get();
+        if (way != null && way.trail.nav.active()) guided(c, cx - gap - bw, by - bh, cx - gap, by + bh, way.trail.nav, keyDown == 1);
+        else small(c, cx - gap - bw, by - bh, cx - gap, by + bh, "MAP", s != null && s.tracking, keyDown == 1);
         small(c, cx + gap, by - bh, cx + gap + bw, by + bh, "MENU", false, keyDown == 2);
         if (linked) people(c, rx ? s.rxId : 0);               // last: a friend straight ahead passes over the clock
     }
@@ -278,8 +282,14 @@ public class RadioFaceView extends View {
         }
         if (!Float.isNaN(meetAt)) {
             double a = Math.toRadians(meetAt);
-            Ui.diamond(c, p, cx + (float) Math.sin(a) * R * 0.90f, cy - (float) Math.cos(a) * R * 0.90f, R * 0.085f, Ui.ACCENT, Ui.T1);
+            Ui.diamond(c, p, cx + (float) Math.sin(a) * R * 0.945f, cy - (float) Math.cos(a) * R * 0.945f, R * 0.048f, Ui.ACCENT, Ui.T1);        // on the very rim: the clock stays readable
         }
+        List<Float> top = new ArrayList<>();
+        for (int i = 0; i < n; i++) if (Math.cos(Math.toRadians(at[i])) > 0.84) top.add((float) Math.sin(Math.toRadians(at[i])) * 0.89f);
+        float was = aside();
+        topDots = new float[top.size()];
+        for (int i = 0; i < topDots.length; i++) topDots[i] = top.get(i);
+        if (was != aside()) postInvalidateOnAnimation();       // the clock was drawn before the dots were placed
         for (int i = 0; i < n; i++) {
             double a = Math.toRadians(at[i]);
             float rr = R * (0.985f - size[i]), x = cx + (float) Math.sin(a) * rr, y = cy - (float) Math.cos(a) * rr;
@@ -287,6 +297,43 @@ public class RadioFaceView extends View {
             Ui.person(c, p, x, y, R * size[i], last ? Ui.S3 : Ui.tint(Prefs.COLORS[Math.floorMod(ps[i].color, Prefs.COLORS.length)]),
                     last ? "+" + (more + 1) : ps[i].initial, last || ps[i].near);
         }
+    }
+
+    /** The clock steps aside for a friend straight ahead. In half screens. */
+    private float aside() {
+        if (s == null || s.peers == 0 || channel != 1 || s.zello == 2) return 0;
+        float best = 0, room = -9;
+        for (float x : new float[]{0, -0.14f, 0.14f, -0.27f, 0.27f}) {
+            float free = 9;
+            for (float a : topDots) free = Math.min(free, Math.abs(a - x));
+            if (free > 0.30f) return x;
+            if (free > room) { room = free; best = x; }
+        }
+        return best;
+    }
+    private float[] topDots = {};                            // where friends' dots near the top were last drawn
+
+    /** Each friend I can point at pulls the grid towards them, harder the closer they are. */
+    private float[][] wells() {
+        if (s == null || s.people.length == 0 || Float.isNaN(heading)) return new float[0][];
+        List<float[]> l = new ArrayList<>();
+        for (RadioService.Person q : s.people) {
+            FriendDot d = dots.get(q.id);
+            if (d == null || !d.visible || l.size() == 6) continue;
+            double a = Math.toRadians(d.angle);
+            float near = Math.max(0, Math.min(1, d.scale - 1));
+            l.add(new float[]{(float) Math.sin(a) * 0.84f, (float) -Math.cos(a) * 0.84f, 0.30f + 0.16f * near, 0.62f + 0.24f * near, 0});
+        }
+        return l.toArray(new float[0][]);
+    }
+
+    /** The map key while directions are on: the next turn, and how far. */
+    private void guided(Canvas c, float l, float t, float r, float b, Nav n, boolean down) {
+        float d = R * 0.055f, sink = Key.plate(c, p, l, t, r, b, R * 0.07f, d, Ui.ACCENT, down), y = (t + b - d) / 2 + sink;
+        String far = n.far();
+        if (far.isEmpty() || far.equals("Now")) { Ui.text(c, p, far.isEmpty() ? "MAP" : "NOW", (l + r) / 2, y, R * 0.135f, Ui.ON_ACCENT, Ui.KEY, 0); return; }
+        Ui.turn(c, p, l + R * 0.095f, y, R * 0.12f, Ui.ON_ACCENT, n.turn());
+        Ui.text(c, p, far.toUpperCase(Locale.ROOT), l + R * 0.30f, y, R * 0.115f, Ui.ON_ACCENT, Ui.KEY, R * 0.27f);
     }
 
     /** Text over the map lines: a soft edge in the background colour keeps it readable. */

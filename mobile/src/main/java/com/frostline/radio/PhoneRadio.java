@@ -27,6 +27,7 @@ public final class PhoneRadio extends Service {
     private final HandlerThread thread = new HandlerThread("radio");
     private Handler h;
     private Core core;
+    private final Handler screen = new Handler(android.os.Looper.getMainLooper());
     private Watches watches;
     private WifiAir wifi;
     private Mail mail;
@@ -44,6 +45,7 @@ public final class PhoneRadio extends Service {
     private final Speaker speaker = new Speaker();
     private final VoicePack.In ear = new VoicePack.In();
     private int lastVoice;
+    final Replay replay = new Replay();
     private long bridgeSeen = -60_000;                       // when a Zello bridge last spoke up
     private int talker, talkTo;
     private long voiceAt;
@@ -140,9 +142,13 @@ public final class PhoneRadio extends Service {
     private void locate() {
         LocationManager lm = getSystemService(LocationManager.class);
         lm.removeUpdates(gps);
-        if (!flag(this, "share") && !visible) return;
-        try { lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, visible ? 3_000 : 10_000, 0, gps, thread.getLooper()); } catch (RuntimeException ignored) { }
+        if (!flag(this, "share") && !visible && !guiding) return;
+        try { lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, visible || guiding ? 3_000 : 10_000, 0, gps, thread.getLooper()); } catch (RuntimeException ignored) { }
     }
+
+    private boolean guiding;
+    /** Directions started or ended. */
+    void guiding(boolean g) { if (h != null) h.post(() -> { if (g != guiding) { guiding = g; locate(); } }); }
 
     void setVisible(boolean v) { visible = v; if (h != null) h.post(this::locate); }
 
@@ -286,6 +292,7 @@ public final class PhoneRadio extends Service {
                 if ((n.value & Note.RADIO_LEAVING) != 0) { watch.left(f.id); synchronized (friends) { friends.remove(f.id); } }
                 else if ((n.value & Note.ANSWER_ME) != 0) h.postDelayed(() -> sayHello(0), new Random().nextInt(1_500));
                 return;
+            case Note.DAY: DayBoard.take(Store.sp(this), f.id, n); break;
             case Note.ACK: outbox.acked(n.about, f.id); break;
             case Note.ARRIVED: meet.arrived(f.id, n.about); note(f.name + " is at the meeting point", true); finish(); break;
             case Note.SEEN:
@@ -296,7 +303,7 @@ public final class PhoneRadio extends Service {
                 if (outbox.isNew(n) && age < (n.kind == Note.QUICK ? 1_800 : 10_800)) {
                     String late = age > 90 ? " (" + age / 60 + " min ago)" : "";
                     if (n.kind == Note.QUICK) tell(f.name, Note.QUICK_TEXT[n.value] + late, f.id);
-                    else if (n.kind == Note.MEET) { if (meet.set(n.aged((int) age), now())) tell(f.name, "Meet here: " + (n.name.isEmpty() ? "my spot" : n.name) + meetText() + late, f.id); }
+                    else if (n.kind == Note.MEET) { if (meet.set(n.aged((int) age), now())) tell(f.name, "Meet " + (n.name.isEmpty() ? "here" : "at " + n.name) + meetText() + late, f.id); }
                     else if (n.kind == Note.MEET_CLEAR) { meet.clear(n.about); note(f.name + " cancelled the meeting point", true); }
                 }
                 byte[] ack = core.send(Proto.NOTE, f.id, Note.about(Note.ACK, newId(), n.id).toBytes());
@@ -317,6 +324,7 @@ public final class PhoneRadio extends Service {
         talker = f.id; toMe = onlyMe; voiceAt = now();
         awake.acquire(150_000);
         ear.begin();
+        replay.begin(f.name);
         lastVoice = -1;
         AudioManager am = getSystemService(AudioManager.class);
         am.requestAudioFocus(focus);                       // music goes quiet for a moment
@@ -335,7 +343,20 @@ public final class PhoneRadio extends Service {
         lastVoice = s;
         int n = ear.unpack(d, 0, d.length, note);
         if (note) { friend(talker, null).opus = true; listen.clean = true; }
-        if (n > 0) speaker.add(ear.pcm, n);
+        if (n > 0) { speaker.add(ear.pcm, n); replay.add(d, 0, d.length, note, n); }
+    }
+
+    /** The last voices again, from any thread. */
+    void playAgain() {
+        h.post(() -> {
+            if (mic != null || talker != 0 || !replay.any()) return;
+            awake.acquire(40_000);
+            AudioManager am = getSystemService(AudioManager.class);
+            am.requestAudioFocus(focus);
+            speaker.hush();
+            speaker.begin(listen = new Listen(1), 0, false, () -> h.post(() -> { if (talker == 0) am.abandonAudioFocusRequest(focus); }));
+            replay.play(speaker, listen);
+        });
     }
 
     /** Can everybody who would hear this understand the new voice format? One older friend in range and it stays with the old one. */
@@ -365,6 +386,7 @@ public final class PhoneRadio extends Service {
         h.post(() -> {
             if (!start) { if (mic != null) mic.finish(); return; }
             if (mic != null) return;
+            replay.stop();
             if (talker != 0) { note("Wait for " + friend(talker, null).name + " to finish", true); show(); return; }
             if ((watches == null || watches.count() == 0) && !mail.canTalk()) { note("Nobody in range to hear you", true); show(); return; }
             byte[] n = Proto.cut(name(), 48);
@@ -400,6 +422,16 @@ public final class PhoneRadio extends Service {
             show();
         });
     }
+    /** A lift, a run or any spot picked on the map. */
+    void meetAt(String place, double lat, double lon) {
+        h.post(() -> {
+            Note n = Note.meet(newId(), lat, lon, place);
+            meet.set(n, now());
+            share(n);
+            note("You: Meet at " + place, true);
+            show();
+        });
+    }
     void endRegroup() {
         h.post(() -> { Note m = meet.active(now()); if (m != null) { meet.clear(m.id); share(Note.about(Note.MEET_CLEAR, newId(), m.id)); note("Meeting point cleared", true); } show(); });
     }
@@ -430,6 +462,7 @@ public final class PhoneRadio extends Service {
     private final LocationListener gps = new LocationListener() {
         @Override public void onLocationChanged(Location l) {
             here = l;
+            screen.post(() -> PhoneNav.of(PhoneRadio.this).fix(l));
             watch.myPosition(l.getLatitude(), l.getLongitude(), l.getAltitude(), now());
             Note m = meet.active(now());
             if (m != null && meet.position(me, l.getLatitude(), l.getLongitude(), l.getAccuracy(), now())) { share(Note.about(Note.ARRIVED, newId(), m.id)); finish(); }
@@ -459,6 +492,7 @@ public final class PhoneRadio extends Service {
     private final Runnable tick = new Runnable() {
         @Override public void run() {
             if (now() - lastSent >= FriendWatch.HELLO_EVERY_MS) sayHello(0);
+            screen.post(() -> PhoneNav.of(PhoneRadio.this).clock());
             events();
             boolean apart = apart();
             // The phone-to-phone Wi-Fi link reaches further, but costs battery: only while someone is missing.

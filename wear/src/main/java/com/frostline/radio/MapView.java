@@ -20,6 +20,8 @@ public class MapView extends View {
         void onLoadMap();
         void onPickMap();
         void onFind();
+        void onDirections();
+        void onGo(String name, double lat, double lon, int friend);
     }
 
     private static final int GREEN = 0xFF3DBB5A, BLUE = 0xFF3D8BFF, ORANGE = 0xFFFF9800, GREY = 0xFF9E9E9E;
@@ -113,7 +115,12 @@ public class MapView extends View {
             drawLayer(c);
             if (me != null && full) drawRings(c, me);
             if (t != null) drawTrack(c, t);
-            if (s != null) drawFriends(c, s, me, false);
+            if (s != null) drawWay(c, s.trail.nav, me);
+            busy.clear();
+            if (me != null) { float r = R * 0.10f; busy.add(new RectF(px(me.getLongitude()) - r, py(me.getLatitude()) - r, px(me.getLongitude()) + r, py(me.getLatitude()) + r)); }
+            if (s != null) seatFriends(s, me);
+            drawNames(c);
+            if (s != null) { drawMeet(c, s); drawFriends(c, s, me, false); }
             if (me != null) drawMe(c, me);
         }
         drawOverlay(c, t, me);
@@ -244,6 +251,7 @@ public class MapView extends View {
             float sx = cx, sy = cy;
             cx = cy = size / 2f;
             vw = vh = size;
+            names.clear();
             lc.drawColor(ground());
             int ver = PisteData.version;
             cachePistes();
@@ -261,6 +269,8 @@ public class MapView extends View {
             dx = dy = 0;
         }
         c.drawBitmap(layer, cx - size / 2f + dx, cy - size / 2f + dy, null);
+        slideX = cx - size / 2f + dx;
+        slideY = cy - size / 2f + dy;
     }
 
     /** Hypsometric shading: from the ground colour in the valleys to your main colour on the peaks, lit from the north-west, with contours. */
@@ -414,7 +424,7 @@ public class MapView extends View {
         pisteVer = PisteData.version;
     }
 
-    private static float height(double la, double lo) {
+    static float height(double la, double lo) {
         short[] e = PisteData.elev;
         if (e == null) return 0;
         int r = (int) Math.round((la - PisteData.gLat0) / (PisteData.gLat1 - PisteData.gLat0) * (PisteData.gh - 1));
@@ -441,7 +451,7 @@ public class MapView extends View {
         }
     }
 
-    private static int grade(int d) {
+    static int grade(int d) {
         return d == PisteData.D_EASY ? GREEN : d == PisteData.D_INTER ? BLUE : d == PisteData.D_FREERIDE ? ORANGE
                 : d == PisteData.D_ADV || d == PisteData.D_EXPERT ? 0xFF000000 : GREY;
     }
@@ -793,10 +803,143 @@ public class MapView extends View {
         float hw = (float) (Math.abs(Math.cos(ra)) * tw + Math.abs(Math.sin(ra)) * size) / 2, hh = (float) (Math.abs(Math.sin(ra)) * tw + Math.abs(Math.cos(ra)) * size) / 2;
         float mx = (a[0] + b[0]) / 2, my = (a[1] + b[1]) / 2;
         if (!free(mx, my, hw * 0.9f, hh * 0.9f)) return;
-        c.save();
-        c.rotate(ang, mx, my);
-        label(c, t, mx, my - size * (isLift ? 0.35f : 0.42f), size, isLift ? Ui.tint(Ui.light ? 0xFF22272C : 0xFFFFE9A8) : Ui.T1);
-        c.restore();
+        Name n = new Name();
+        n.t = t; n.x = mx; n.y = my; n.ang = ang; n.size = size; n.hw = hw; n.hh = hh; n.lift = isLift;
+        names.add(n);
+    }
+
+    private static final class Name { String t; float x, y, ang, size, hw, hh; boolean lift; }
+    private final List<Name> names = new ArrayList<>();
+    private final List<RectF> busy = new ArrayList<>();          // you, your friends and their distances
+    private float slideX, slideY;
+
+    /** Names of lifts and runs, drawn after we know where people are: a name steps aside for a person, or waits. */
+    private void drawNames(Canvas c) {
+        for (Name n : names) {
+            double a = Math.toRadians(n.ang);
+            float x = n.x + slideX, y = n.y + slideY, up = n.size * (n.lift ? 0.35f : 0.42f);
+            for (float side : new float[]{0, -1.5f, 1.9f, -2.9f}) {
+                float qx = x - (float) Math.sin(a) * side * n.size, qy = y + (float) Math.cos(a) * side * n.size;
+                if (hits(qx, qy, n.hw * 0.92f, n.hh * 0.92f)) continue;
+                c.save();
+                c.rotate(n.ang, qx, qy);
+                label(c, n.t, qx, qy - up, n.size, n.lift ? Ui.tint(Ui.light ? 0xFF22272C : 0xFFFFE9A8) : Ui.T1);
+                c.restore();
+                break;
+            }
+        }
+    }
+    private boolean hits(float x, float y, float hw, float hh) {
+        for (RectF r : busy) if (r.intersects(x - hw, y - hh, x + hw, y + hh)) return true;
+        return false;
+    }
+
+    private final java.util.HashMap<Integer, float[]> seats = new java.util.HashMap<>();
+
+    /** Where each friend's distance goes: below them, or wherever there is room beside you and the others. */
+    private void seatFriends(RadioService s, Location me) {
+        seats.clear();
+        List<RadioService.Friend> l = new ArrayList<>();
+        for (RadioService.Friend f : s.friends()) {
+            if (Double.isNaN(f.lat)) continue;
+            float x = px(f.lon), y = py(f.lat), r = R * 0.11f;
+            if ((x - cx) * (x - cx) + (y - cy) * (y - cy) > R * R * 0.70f) continue;
+            busy.add(new RectF(x - r, y - r, x + r, y + r));
+            l.add(f);
+        }
+        p.setTypeface(Ui.KEY);
+        p.setTextSize(R * 0.075f);
+        for (RadioService.Friend f : l) {
+            String t = far(f, me);
+            if (t.isEmpty()) continue;
+            float x = px(f.lon), y = py(f.lat), w = p.measureText(t) / 2 + R * 0.01f, h = R * 0.042f;
+            float[][] tries = {{x, y + R * 0.155f}, {x, y - R * 0.155f}, {x + R * 0.13f + w, y}, {x - R * 0.13f - w, y}};
+            for (float[] q : tries) if (!hits(q[0], q[1], w, h)) { busy.add(new RectF(q[0] - w, q[1] - h, q[0] + w, q[1] + h)); seats.put(f.id, q); break; }
+        }
+    }
+    private static String far(RadioService.Friend f, Location me) {
+        long ageMin = (System.currentTimeMillis() - f.posTime) / 60000;
+        return ageMin >= 2 ? ageMin + " min ago" : me == null ? "" : Ui.dist(Ui.meters(me.getLatitude(), me.getLongitude(), f.lat, f.lon));
+    }
+
+    private void drawMeet(Canvas c, RadioService s) {
+        Note m = s.group.meet.active(android.os.SystemClock.elapsedRealtime());
+        if (m != null) Ui.diamond(c, p, px(m.lon), py(m.lat), R * 0.07f, Ui.ACCENT, Ui.T1);
+    }
+
+    /** The way ahead: a wide light line with your colour inside, unlike any run. Dashed where it is only a direction. */
+    private void drawWay(Canvas c, Nav n, Location me) {
+        if (!n.active()) return;
+        Guide.Follow f = n.follow();
+        path.reset();
+        if (f == null) {
+            if (n.searching() || me == null) return;
+            path.moveTo(px(me.getLongitude()), py(me.getLatitude()));
+            path.lineTo(px(n.lon()), py(n.lat()));
+        } else for (int i = f.step; i < f.r.steps.size(); i++) {
+            float[] m = f.r.steps.get(i).m;
+            for (int k = 0; k + 1 < m.length; k += 2) {
+                float x = px(f.g.lon(m[k])), y = py(f.g.lat(m[k + 1]));
+                if (k == 0 && i == f.step) path.moveTo(x, y); else path.lineTo(x, y);
+            }
+        }
+        p.setStrokeJoin(Paint.Join.ROUND);
+        p.setStrokeCap(Paint.Cap.ROUND);
+        if (f == null) p.setPathEffect(new android.graphics.DashPathEffect(new float[]{R * 0.06f, R * 0.07f}, 0));
+        else stroke(c, ground(), R * 0.082f);
+        stroke(c, Ui.T1, R * 0.062f);
+        stroke(c, Ui.ACCENT, R * 0.036f);
+        p.setPathEffect(null);
+        float x = px(n.lon()), y = py(n.lat());
+        p.setStyle(Paint.Style.FILL);
+        p.setColor(Ui.T1);
+        c.drawCircle(x, y, R * 0.055f, p);
+        p.setColor(Ui.ACCENT);
+        c.drawCircle(x, y, R * 0.036f, p);
+    }
+
+    // ---- take me there
+
+    private String pickName;
+    private double pickLat, pickLon;
+    private int pickFriend;
+
+    /** The friend, meeting point, lift or run under the finger. */
+    private boolean pick(float x, float y) {
+        RadioService s = RadioService.get();
+        pickName = null;
+        if (s == null || Double.isNaN(cLat)) return false;
+        float best = R * 0.13f;
+        for (RadioService.Friend f : s.friends()) {
+            if (Double.isNaN(f.lat)) continue;
+            float d = (float) Math.hypot(px(f.lon) - x, py(f.lat) - y);
+            if (d < best) { best = d; pickName = f.name; pickLat = f.lat; pickLon = f.lon; pickFriend = f.id; }
+        }
+        Note m = s.group.meet.active(android.os.SystemClock.elapsedRealtime());
+        if (m != null && Math.hypot(px(m.lon) - x, py(m.lat) - y) < best) { pickName = "Meeting point"; pickLat = m.lat; pickLon = m.lon; pickFriend = 0; return true; }
+        if (pickName != null) return true;
+        if (pisteM.length != PisteData.lines.size()) return false;
+        float mx = offX + (x - cx) * mpp, my = offY - (y - cy) * mpp, reach = R * 0.10f * mpp;
+        int at = -1;
+        for (int i = 0; i < pisteM.length; i++) {
+            PisteData.Line l = PisteData.lines.get(i);
+            float[] b = box[i];
+            if (l.kind > PisteData.K_LIFT || l.name.isEmpty() || mx < b[0] - reach || mx > b[2] + reach || my < b[1] - reach || my > b[3] + reach) continue;
+            float d = Guide.away(pisteM[i], mx, my);
+            if (d < reach) { reach = d; at = i; }
+        }
+        if (at < 0) return false;
+        DirectionsActivity.Place q = DirectionsActivity.place(PisteData.lines.get(at), null);
+        pickName = q.name; pickLat = q.lat; pickLon = q.lon; pickFriend = 0;
+        return true;
+    }
+
+    /** What to do next and how far, on a plate you can press. */
+    private void guide(Canvas c, Nav n, float dy) {
+        String far = n.far().toUpperCase(Locale.ROOT);
+        Ui.text(c, p, n.title().toUpperCase(Locale.ROOT), cx, cy - R * 0.79f + dy, R * 0.082f, Ui.T1, Ui.KEY, R * 0.92f);
+        float w = Ui.text(c, p, far.isEmpty() ? "..." : far, cx + R * 0.09f, cy - R * 0.65f + dy, R * 0.16f, Ui.T1, Ui.KEY, R * 0.6f);
+        if (!far.isEmpty()) Ui.turn(c, p, cx - w / 2 - R * 0.04f, cy - R * 0.65f + dy, R * 0.13f, Ui.T1, n.turn());
     }
 
     private void peak(Canvas c, float[] m, String name) {
@@ -901,10 +1044,8 @@ public class MapView extends View {
         for (RadioService.Friend f : s.friends()) {
             if (Double.isNaN(f.lat)) continue;
             float x = px(f.lon), y = py(f.lat);
-            long ageMin = (now - f.posTime) / 60000;
-            boolean stale = ageMin >= 2;
+            boolean stale = now - f.posTime >= 120_000;
             int col = stale ? Ui.T3 : Ui.tint(Prefs.COLORS[Math.floorMod(f.colorIdx, Prefs.COLORS.length)]);
-            String dist = me == null ? "" : " " + Ui.dist(Ui.meters(me.getLatitude(), me.getLongitude(), f.lat, f.lon));
             float dx = x - cx, dy = y - cy;
             boolean out = dx * dx + dy * dy > R * R * 0.70f;
             if (out != rim) continue;
@@ -915,7 +1056,8 @@ public class MapView extends View {
                 continue;
             }
             Ui.person(c, p, x, y, R * 0.085f, col, initial, !stale);
-            label(c, stale ? ageMin + " min ago" : dist.trim(), x, y + R * 0.18f, R * 0.075f, Ui.T1);
+            float[] at = seats.get(f.id);
+            if (at != null) label(c, far(f, me), at[0], at[1] + R * 0.027f, R * 0.075f, Ui.T1);
         }
     }
 
@@ -1009,6 +1151,14 @@ public class MapView extends View {
         if (!keysShown() && msg == null && !needMap(me) && !Double.isNaN(cLat)) {
             keyCount = 0;
             String s = tracking ? Prefs.speedNum(ctx, t.kmh) + " " + Prefs.speedUnit(ctx) : "";
+            RadioService w = RadioService.get();
+            if (w != null && w.trail.nav.active()) {
+                p.setStyle(Paint.Style.FILL);
+                p.setColor(Ui.BG);
+                c.drawRoundRect(cx - R * 0.56f, cy - R * 0.88f, cx + R * 0.56f, cy - R * 0.54f, R * 0.10f, R * 0.10f, p);
+                guide(c, w.trail.nav, 0);
+                return;
+            }
             if (!s.isEmpty()) label(c, s, cx, cy - R * 0.74f, R * 0.17f, Ui.T1);
             if (!place.isEmpty()) label(c, place, cx, cy - R * (s.isEmpty() ? 0.78f : 0.62f), R * 0.085f, Ui.T1);
             return;
@@ -1035,8 +1185,12 @@ public class MapView extends View {
             big = "TODAY";
             small = !place.isEmpty() ? place : PisteData.packName != null ? PisteData.packName.toUpperCase(Locale.ROOT) : "TAP FOR STATS";
         }
-        Ui.text(c, p, small, cx, cy - R * 0.79f + dTop, R * 0.07f, Ui.T2, Ui.MONO, R * 0.9f);
-        Ui.text(c, p, big.toUpperCase(Locale.ROOT), cx, cy - R * 0.66f + dTop, R * 0.14f, Ui.T1, Ui.KEY, R * 1.0f);
+        RadioService sv = RadioService.get();
+        if (sv != null && sv.trail.nav.active()) guide(c, sv.trail.nav, dTop);
+        else {
+            Ui.text(c, p, small, cx, cy - R * 0.79f + dTop, R * 0.07f, Ui.T2, Ui.MONO, R * 0.9f);
+            Ui.text(c, p, big.toUpperCase(Locale.ROOT), cx, cy - R * 0.66f + dTop, R * 0.14f, Ui.T1, Ui.KEY, R * 1.0f);
+        }
 
         // ---- a message, or the offer to load runs
         String m = msg != null ? msg : needMap(me) ? (me == null ? "PICK A RESORT" : "LOAD TRAIL MAP") : null;
@@ -1044,6 +1198,11 @@ public class MapView extends View {
             boolean action = msg == null;
             Key.plate(c, p, cx - R * 0.70f, cy - R * 0.50f, cx + R * 0.70f, cy - R * 0.24f, R * 0.06f, R * 0.03f, action ? Ui.S3 : Ui.S2, false);
             Ui.text(c, p, m, cx, cy - R * 0.385f, R * (action ? 0.13f : 0.085f), Ui.T1, action ? Ui.KEY : Ui.KEY, R * 1.25f);
+        }
+        else if (pickName != null) {
+            float d = key(c, cx - R * 0.70f, cy - R * 0.51f, cx + R * 0.70f, cy - R * 0.21f, R * 0.08f, R * 0.045f, Ui.ACCENT);
+            Ui.text(c, p, "TAKE ME TO", cx, cy - R * 0.445f + d, R * 0.068f, Ui.ON_ACCENT, Ui.MED, 0);
+            Ui.text(c, p, pickName.toUpperCase(Locale.ROOT), cx, cy - R * 0.33f + d, R * 0.125f, Ui.ON_ACCENT, Ui.KEY, R * 1.24f);
         }
         if (Double.isNaN(cLat)) Ui.text(c, p, "Waiting for GPS", cx, cy + R * 0.1f, R * 0.09f, Ui.T2, Ui.MED, 0);
 
@@ -1173,6 +1332,7 @@ public class MapView extends View {
             case MotionEvent.ACTION_UP:
                 letGo();
                 if (!dragging && !hidden) tap(e.getX(), e.getY());
+                else if (!dragging && Math.abs(downY - cy) < R * 0.5f) pick(downX, downY);
                 return true;
             case MotionEvent.ACTION_CANCEL:
                 letGo();
@@ -1187,20 +1347,24 @@ public class MapView extends View {
         float dy = y - cy, dx = x - cx;
         if (dy > R * BOT) { if (cb != null) { if (dx < 0) cb.onToggleRec(); else cb.onFind(); } return; }
         if (dy < -R * TOP) {
-            Tracker t = RadioService.get() == null ? null : RadioService.get().tracker;
+            RadioService w = RadioService.get();
+            if (w != null && w.trail.nav.active()) { if (cb != null) cb.onDirections(); return; }
+            Tracker t = w == null ? null : w.tracker;
             if (away && (t == null || !t.on)) { if (cb != null) cb.onPickMap(); }
             else statsPage = true;
             invalidate();
             return;
         }
         if (!follow && Math.abs(dy - R * 0.44f) < R * 0.13f && Math.abs(dx) < R * 0.42f) { follow = true; invalidate(); return; }
-        if (msg == null && dy < -R * 0.28f) {
+        if (msg == null && dy < -R * 0.19f) {
             Tracker t = RadioService.get() == null ? null : RadioService.get().tracker;
             Location me = t == null ? null : t.fix;
-            if (needMap(me) && cb != null) { if (me == null) cb.onPickMap(); else cb.onLoadMap(); }
-            return;
+            if (needMap(me)) { if (cb != null) { if (me == null) cb.onPickMap(); else cb.onLoadMap(); } return; }
+            if (pickName != null && dy > -R * 0.53f && dy < -R * 0.19f) { String n = pickName; pickName = null; if (cb != null) cb.onGo(n, pickLat, pickLon, pickFriend); invalidate(); return; }
         }
         if (Math.abs(dy) < R * 0.28f && dx < -R * 0.58f) { zoom(1 / 1.6f); return; }
-        if (Math.abs(dy) < R * 0.28f && dx > R * 0.58f) zoom(1.6f);
+        if (Math.abs(dy) < R * 0.28f && dx > R * 0.58f) { zoom(1.6f); return; }
+        pick(x, y);
+        invalidate();
     }
 }

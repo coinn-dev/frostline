@@ -44,7 +44,7 @@ final class RadioTab implements SensorEventListener {
     private LinearLayout friends, talkLines;
     private GridStage stage;
     private View talk;
-    private TextView big, small, title, note, log, regroup, target;
+    private TextView big, small, title, note, log, regroup, target, again;
     private String drawn = "", face = "";
     private boolean holding, on;
 
@@ -99,6 +99,7 @@ final class RadioTab implements SensorEventListener {
             side.setPadding(a.dp(16), a.dp(10), a.dp(8), 0);
             LinearLayout row = new LinearLayout(a);
             row.addView(regroup = chip("Meet here", true, v -> { PhoneRadio r = PhoneRadio.on; if (r != null) if (r.meeting()) r.endRegroup(); else r.regroup(); }));
+            row.addView(again = chip("Play last call", false, v -> { if (PhoneRadio.on != null) PhoneRadio.on.playAgain(); }));
             for (int which : QUICK) row.addView(chip(Note.QUICK_TEXT[which], false, v -> {
                 if (PhoneRadio.on == null) return;
                 PhoneRadio.on.quick(which);
@@ -163,6 +164,12 @@ final class RadioTab implements SensorEventListener {
             a.build();
         });
         a.item(set, "Noise remover", Cleaner.describe(p), null);
+        int close = Store.sp(a).getInt("liftsClose", 0);
+        a.item(set, "Lifts close", "Warns you, here and on your watch, in time for the last lift back", LastLift.time(close).toUpperCase(Locale.ROOT), v -> {
+            android.app.TimePickerDialog t = new android.app.TimePickerDialog(a, (w, hour, min) -> { Store.setClose(a, hour * 60 + min); a.build(); }, close == 0 ? 16 : close / 60, close == 0 ? 30 : close % 60, android.text.format.DateFormat.is24HourFormat(a));
+            t.setButton(AlertDialog.BUTTON_NEUTRAL, "No warning", (d, w) -> { Store.setClose(a, 0); a.build(); });
+            t.show();
+        });
     }
     private static final String[] LIMITS = {"OFF", "1 MB", "50 MB", "200 MB"};
 
@@ -252,6 +259,7 @@ final class RadioTab implements SensorEventListener {
         }
         stage.set(s != null, mode == 1, marks);
         if (s == null) return;
+        again.setVisibility(s.replay.any() && mode == 0 ? View.VISIBLE : View.GONE);
         regroup.setText(s.meeting() ? "Clear meeting point" : "Meet here");
         String l = String.join("\n", s.log());
         log.setText(l.isEmpty() ? "Messages and alerts show up here." : l);
@@ -284,8 +292,10 @@ final class RadioTab implements SensorEventListener {
     private void person(PhoneRadio.Friend f) {
         PhoneRadio s = PhoneRadio.on;
         if (s == null) return;
-        dialog(f.name).setItems(new String[]{"Talk only to " + f.name, "Find " + f.name}, (d, w) -> {
+        boolean known = !Double.isNaN(f.lat);
+        dialog(f.name).setItems(known ? new String[]{"Talk only to " + f.name, "Find " + f.name, "Directions to " + f.name} : new String[]{"Talk only to " + f.name, "Find " + f.name}, (d, w) -> {
             if (w == 0) s.talkTo(f.id);
+            else if (w == 2) { PhoneNav.of(a).go(f.name, f.lat, f.lon, f.id); a.go(PhoneActivity.MAPS); }
             else {
                 s.find(f.id);
                 Toast.makeText(a, "Asking where they are", Toast.LENGTH_LONG).show();

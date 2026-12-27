@@ -60,6 +60,8 @@ final class Group {
     private void tickRun() {
         if (s.linkedAny() && now() - lastSaid >= FriendWatch.HELLO_EVERY_MS - 5_000) hello(0);
         check();
+        s.trail.clock();
+        shareDay(false);
         boolean apart = apart();
         mail.tick(apart, Prefs.get(s, Prefs.DATA), s.helping);
         s.later(tick, (apart || s.helping) && Prefs.get(s, Prefs.DATA) != 0 && !Prefs.code(s).isEmpty() ? 60_000 : FriendWatch.HELLO_EVERY_MS);
@@ -75,6 +77,7 @@ final class Group {
     void linked(int id, String name) {
         watch.linked(id, name, now());
         hello(Note.ANSWER_ME);
+        if (now() - dayAt > 60_000) shareDay(true);
         check();
     }
 
@@ -195,6 +198,7 @@ final class Group {
                 if ((n.value & Note.RADIO_LEAVING) != 0) watch.left(from);
                 else if ((n.value & Note.ANSWER_ME) != 0 && !internet) h.postDelayed(() -> { if (s.linkedAny()) hello(0); }, new Random().nextInt(1_500));
                 return;
+            case Note.DAY: if (DayBoard.take(Prefs.sp(s), from, n)) PhoneLink.pushDay(s); break;
             case Note.ACK: bag.acked(n.about, from); break;
             case Note.ARRIVED: meet.arrived(from, n.about); arrived(name); break;
             case Note.SEEN:
@@ -204,7 +208,7 @@ final class Group {
                 if (bag.isNew(n) && age < (n.kind == Note.QUICK ? 1_800 : 10_800)) {
                     String late = age > 90 ? " (" + age / 60 + " min ago)" : "";
                     if (n.kind == Note.QUICK) tell(name, Note.QUICK_TEXT[n.value] + late);
-                    else if (n.kind == Note.MEET) { if (meet.set(n.aged((int) age), now())) tell(name, "Meet here" + how() + late); }
+                    else if (n.kind == Note.MEET) { if (meet.set(n.aged((int) age), now())) tell(name, "Meet " + (n.name.isEmpty() ? "here" : "at " + n.name) + how() + late); }
                     else if (n.kind == Note.MEET_CLEAR) { meet.clear(n.about); add(name, "Cleared the meeting point"); }
                 }
                 byte[] ack = s.sendNote(Note.about(Note.ACK, id(), n.id), from);
@@ -232,6 +236,24 @@ final class Group {
         long recent = System.currentTimeMillis() - 10 * 60_000L;
         for (RadioService.Friend f : s.friends()) if (f.id > 0 && f.time > recent) all.add(f.id);
         if (meet.finished(all)) tell("Meeting point", "Everyone's here");
+    }
+
+    // ---- the day
+
+    private long dayAt = -3_600_000;
+    private String daySaid = "";
+
+    /** My day so far, to everybody. By itself no more than every 20 minutes, and only if it changed: 30 bytes each time. */
+    void shareDay(boolean now) {
+        Tracker t = s.tracker;
+        if (t.runs == 0 || !now && (!t.on || now() - dayAt < 20 * 60_000L)) return;
+        String d = t.runs + "/" + Math.round(t.maxKmh) + "/" + Math.round(t.vertM / 50) + "/" + s.friends().size();
+        if (d.equals(daySaid)) return;
+        daySaid = d; dayAt = now();
+        Note n = DayBoard.note(Prefs.myName(s), t.maxKmh, t.runs, t.vertM, t.distM);
+        DayBoard.take(Prefs.sp(s), s.id(), n);
+        send(n, 0);
+        PhoneLink.pushDay(s);
     }
 
     // ---- internet, last

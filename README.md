@@ -22,6 +22,24 @@ and day tracking that exports to Slopes through the phone app.
 This builds both apps and bundles the watch APK inside the phone app:
 `mobile/build/outputs/apk/release/mobile-release.apk` and `wear/build/outputs/apk/release/wear-release.apk`.
 
+## Resort maps
+
+`shared/assets/atlas.bin` and `resorts.csv` hold 1,637 resorts in Japan, Australia, Italy, France and the United States: runs, lifts, link
+trails and terrain, about 2 KB for a small one. `Atlas` reads them. The scripts in `tools/atlas` made them from OpenSkiMap's files (ski_areas,
+runs and lifts .geojson, in the working folder) and Terrain Tiles. The 26 maps in `resorts/packs` are fuller, with forest, water, roads and buildings.
+Map data is © OpenStreetMap contributors and under the ODbL, and so are these files.
+
+## Directions
+
+`Guide` finds the way from the map alone and keeps the place on it. `Nav` adds the voice: what to say, when to look again. Both are plain Java,
+shared by phone (`PhoneNav`) and watch (`Trail`). They know what is drawn, not what is open.
+
+## Publishing an update
+
+The phone app looks at this repository's latest release twice a day. Make a release with the tag `v4.10` (the version, with a v) and attach the
+signed `Frostline-Phone.apk` under exactly that name. The version in `mobile/build.gradle` has to be the same and its versionCode higher. Phones
+install it only if it is signed with the same key, and then update the watch.
+
 ## iPhone friends
 
 iPhones join through the free Zello app. One Galaxy Watch per group is the bridge (`Bridge`, `ZelloLink`): it passes calls between the

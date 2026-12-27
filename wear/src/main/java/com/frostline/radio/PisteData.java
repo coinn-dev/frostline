@@ -58,7 +58,7 @@ final class PisteData {
         return fs == null ? new File[0] : fs;
     }
 
-    static final class Pack { String file, name; double lat, lon; File sent; }
+    static final class Pack { String file, name; double lat, lon; File sent; Atlas.Resort atlas; }
 
     private static List<Pack> builtIn;
 
@@ -92,8 +92,10 @@ final class PisteData {
         return new ArrayList<>(all.values());
     }
 
+    static Pack pack(Atlas.Resort r) { Pack k = new Pack(); k.file = r.file(); k.name = r.name; k.lat = r.lat; k.lon = r.lon; k.atlas = r; return k; }
+
     static boolean loadPack(Context c, Pack k) {
-        try (InputStream in = k.sent != null ? new FileInputStream(k.sent) : c.getAssets().open("packs/" + k.file)) {
+        try (InputStream in = k.sent != null ? new FileInputStream(k.sent) : k.atlas != null ? Atlas.open(c, k.atlas) : c.getAssets().open("packs/" + k.file)) {
             return loadPack(c, in, k.file);
         } catch (IOException e) { return false; }
     }
@@ -133,6 +135,7 @@ final class PisteData {
                 lv[i] = in.readShort();
                 for (int k = 0; k < 4; k++) cs[i * 4 + k] = in.readFloat();
             }
+            if (nc == 0) { Atlas.Contours t = Atlas.contours(e, w, h, a0, o0, a1, o1); cs = t.at; lv = t.level; }
             lines = l; cLat = la; cLon = lo; packName = name; packFile = file;
             elev = e; gw = w; gh = h; eMin = mn; eMax = mx; gLat0 = a0; gLon0 = o0; gLat1 = a1; gLon1 = o1;
             contours = cs; contourLevel = lv;
@@ -147,7 +150,7 @@ final class PisteData {
     /** Picks the resort you are at. Away from any, the one you last looked at, else the last one the phone sent. */
     static void loadBest(Context c, double la, double lo) {
         Pack pick = null, active = null, newest = null;
-        double best = 15;
+        double best = 4.5;                                 // a full map with this place well inside it. Otherwise the app's own
         String want = Prefs.sp(c).getString("activePack", null);
         for (Pack k : packs(c)) {
             double d = Double.isNaN(la) ? 1e9 : distKm(la, lo, k.lat, k.lon);
@@ -155,6 +158,8 @@ final class PisteData {
             if (k.file.equals(want)) active = k;
             if (k.sent != null && (newest == null || k.sent.lastModified() > newest.sent.lastModified())) newest = k;
         }
+        if (pick == null && !Double.isNaN(la)) { Atlas.Resort r = Atlas.at(c, la, lo); if (r != null) pick = pack(r); }
+        if (pick == null && want != null && want.startsWith("atlas-")) for (Atlas.Resort r : Atlas.all(c)) if (r.file().equals(want)) active = pack(r);
         if (pick == null) pick = active != null ? active : newest;
         if (pick == null) load(c);
         else if (packName == null || !pick.file.equals(packFile)) loadPack(c, pick);
@@ -170,6 +175,7 @@ final class PisteData {
     private static File file(Context c) { return new File(c.getFilesDir(), "pistes.bin"); }
 
     static boolean near(double lat, double lon) {
+        if (elev != null) return lat > gLat0 && lat < gLat1 && lon > gLon0 && lon < gLon1;
         return !Double.isNaN(cLat) && distKm(lat, lon, cLat, cLon) < 8;
     }
 

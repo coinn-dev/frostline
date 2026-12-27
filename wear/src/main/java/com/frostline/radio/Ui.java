@@ -99,7 +99,7 @@ final class Ui {
             bdKey = key;
             return b;
         }
-        drawGrid(c, w, h);
+        drawGrid(c, w, h, PULL);
         backdrop = b;
         bdW = w;
         bdH = h;
@@ -110,9 +110,9 @@ final class Ui {
     /** Where the grid is pulled: x, y, reach, strength, twist (all in half screens). Round the rim, so the pull shows past the key. */
     private static final float[][] PULL = {{-0.62f, -0.40f, 0.42f, 0.62f, 0.55f}, {0.66f, 0.42f, 0.46f, 0.66f, -0.50f}, {0.38f, -0.78f, 0.34f, -0.50f, 0.35f}, {-0.42f, 0.80f, 0.36f, -0.48f, 0.45f}};
 
-    private static void bend(float x, float y, float[] o) {
+    private static void bend(float[][] pull, float x, float y, float[] o) {
         float ox = x, oy = y;
-        for (float[] m : PULL) {
+        for (float[] m : pull) {
             float dx = x - m[0], dy = y - m[1], k = (float) Math.exp(-(dx * dx + dy * dy) / (2 * m[2] * m[2]));
             ox -= k * (m[3] * dx - m[4] * dy);
             oy -= k * (m[3] * dy + m[4] * dx);
@@ -122,7 +122,7 @@ final class Ui {
     }
 
     /** A square grid pulled out of shape. Every fifth line is stronger. */
-    private static void drawGrid(Canvas c, int w, int h) {
+    private static void drawGrid(Canvas c, int w, int h, float[][] pull) {
         Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
         p.setStyle(Paint.Style.STROKE);
         p.setStrokeJoin(Paint.Join.ROUND);
@@ -138,13 +138,41 @@ final class Ui {
                 float a = i * 1.30f / n;
                 for (int q = 0; q <= 90; q++) {
                     float b = -1.30f + q * 2.60f / 90;
-                    bend(dir == 0 ? a : b, dir == 0 ? b : a, o);
+                    bend(pull, dir == 0 ? a : b, dir == 0 ? b : a, o);
                     float x = w / 2f * (1 + o[0]), y = h / 2f * (1 + o[1]);
                     if (q == 0) path.moveTo(x, y); else path.lineTo(x, y);
                 }
             }
             c.drawPath(path, p);
         }
+    }
+
+    private static android.graphics.Bitmap living;
+    private static float[][] livingPull = {};
+    private static int livingKey;
+    private static long livingAt;
+
+    /**
+     * The talk screen's grid, pulled down where friends are. Redrawn only once somebody has clearly moved, and never more
+     * than a few times a second: the wrist turns far more often than that matters.
+     * @return the ordinary backdrop if there is no grid or nobody to show
+     */
+    static android.graphics.Bitmap backdrop(int w, int h, float[][] pull, boolean saver) {
+        if (back != 1 || pull.length == 0 || w <= 0 || h <= 0) return backdrop(w, h);
+        int key = (BG * 31 + GRID) * 31 + w;
+        long now = android.os.SystemClock.uptimeMillis();
+        boolean fresh = living != null && livingKey == key, moved = !fresh || pull.length != livingPull.length;
+        if (!moved) for (int i = 0; i < pull.length && !moved; i++)
+            moved = Math.hypot(pull[i][0] - livingPull[i][0], pull[i][1] - livingPull[i][1]) > 0.05 || Math.abs(pull[i][3] - livingPull[i][3]) > 0.06;
+        if (fresh && (!moved || now - livingAt < (saver ? 1_500 : 250))) return living;
+        if (!fresh) living = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.RGB_565);
+        Canvas c = new Canvas(living);
+        c.drawColor(BG);
+        drawGrid(c, w, h, pull);
+        livingPull = pull;
+        livingKey = key;
+        livingAt = now;
+        return living;
     }
 
     /** The same backdrop as a Drawable, for list screens. */
@@ -305,6 +333,19 @@ final class Ui {
         p.setStrokeCap(Paint.Cap.ROUND);
         p.setStrokeJoin(Paint.Join.ROUND);
         p.setColor(color);
+    }
+
+    /** Which way next: -1 left, 0 straight on, 1 right. */
+    static void turn(Canvas c, Paint p, float x, float y, float s, int color, int way) {
+        stroke(p, color, s * 1.5f);
+        float h = s / 2, d = way < 0 ? -1 : 1;
+        PATH.reset();
+        if (way == 0) { PATH.moveTo(x, y + h); PATH.lineTo(x, y - h * 0.9f); PATH.moveTo(x - h * 0.6f, y - h * 0.3f); PATH.lineTo(x, y - h * 0.95f); PATH.lineTo(x + h * 0.6f, y - h * 0.3f); }
+        else {
+            PATH.moveTo(x - d * h * 0.6f, y + h); PATH.lineTo(x - d * h * 0.6f, y - h * 0.05f); PATH.quadTo(x - d * h * 0.6f, y - h * 0.45f, x - d * h * 0.2f, y - h * 0.45f); PATH.lineTo(x + d * h * 0.85f, y - h * 0.45f);
+            PATH.moveTo(x + d * h * 0.3f, y - h); PATH.lineTo(x + d * h * 0.9f, y - h * 0.45f); PATH.lineTo(x + d * h * 0.3f, y + h * 0.1f);
+        }
+        c.drawPath(PATH, p);
     }
 
     static void lock(Canvas c, Paint p, float x, float y, float s, int color) {

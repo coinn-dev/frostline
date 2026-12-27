@@ -50,11 +50,12 @@ final class TrailMap extends View {
     private static final int RUN = 0, LIFT = 1, WOOD = 2, WATER = 3, STREAM = 4, ROAD = 5, AREA = 6, PEAK = 7, HOUSE = 8;
     private static final double KY = 110_540;
 
-    static final class Pack { String file, name; double lat, lon; }
+    static final class Pack { String file, name; double lat, lon; Atlas.Resort atlas; }
     private static final class Thing { int kind, diff; String name; float[] m; float x0, y0, x1, y1, len; }
     private static final class World {
         Pack pack; boolean light; double lat, lon, kx; List<Thing> things = new ArrayList<>(), named = new ArrayList<>();
         Bitmap shade; float gx0, gy0, gx1, gy1; float[] fine, bold;            // contour lines, metres
+        float[] e; int gw, gh; Guide guide;                                     // heights, north first
         float x(double lo) { return (float) ((lo - lon) * kx); }
         float y(double la) { return (float) ((lat - la) * KY); }               // down is south, like the screen
     }
@@ -115,15 +116,19 @@ final class TrailMap extends View {
         String saved = Store.sp(a).getString("mapOpen", "hakuba-happo-one.flp");
         painter.execute(() -> {
             Pack pick = null;
-            double best = 12_000;
+            double best = 4_500;
             for (Pack k : packs(a)) {
                 if (l != null) { double d = Geo.metres(l.getLatitude(), l.getLongitude(), k.lat, k.lon); if (d < best) { best = d; pick = k; } }
                 if (pick == null && k.file.equals(saved)) pick = k;
             }
+            if (l != null && best == 4_500) { Atlas.Resort r = Atlas.at(a, l.getLatitude(), l.getLongitude()); if (r != null) pick = pack(r); }
+            if (pick == null) for (Atlas.Resort r : Atlas.all(a)) if (r.file().equals(saved)) pick = pack(r);
             if (pick == null || w != null && w.light == a.light() && w.pack.file.equals(pick.file)) { post(this::arrived); return; }
             load(pick);
         });
     }
+
+    static Pack pack(Atlas.Resort r) { Pack k = new Pack(); k.file = r.file(); k.name = r.name; k.lat = r.lat; k.lon = r.lon; k.atlas = r; return k; }
 
     void open(Pack k) {
         Store.sp(a).edit().putString("mapOpen", k.file).apply();
@@ -138,14 +143,17 @@ final class TrailMap extends View {
 
     private void arrived() { if (changed != null) changed.run(); fit(); invalidate(); }
 
+    Location here() { return here != null ? here : last(); }
+
     /** The app changed between light and dark. */
     boolean stale() { World w = world; return w != null && w.light != a.light(); }
 
+    static Pack current() { World w = world; return w == null ? null : w.pack; }
     static String name() { World w = world; return w == null ? "" : w.pack.name; }
 
     private static World read(Context c, Pack k, boolean light) {
         File mine = new File(new File(c.getFilesDir(), "packs"), k.file);
-        try (InputStream raw = mine.exists() ? new FileInputStream(mine) : c.getAssets().open("packs/" + k.file);
+        try (InputStream raw = mine.exists() ? new FileInputStream(mine) : k.atlas != null ? Atlas.open(c, k.atlas) : c.getAssets().open("packs/" + k.file);
              DataInputStream in = new DataInputStream(new BufferedInputStream(raw, 65_536))) {
             if (in.readInt() != MapPackBuilder.MAGIC) return null;
             World w = new World();
@@ -191,8 +199,22 @@ final class TrailMap extends View {
                 d[o] = w.x(lo0); d[o + 1] = w.y(la0); d[o + 2] = w.x(lo1); d[o + 3] = w.y(la1);
                 if (hundred) b += 4; else f += 4;
             }
+            if (n == 0) {
+                short[] g = new short[gw * gh];
+                for (int i = 0; i < g.length; i++) g[i] = (short) e[(gh - 1 - i / gw) * gw + i % gw];
+                Atlas.Contours t = Atlas.contours(g, gw, gh, a0, o0, a1, o1);
+                fine = new float[t.at.length]; bold = new float[t.at.length];
+                for (int i = 0; i < t.level.length; i++) {
+                    boolean hundred = t.level[i] % 100 == 0;
+                    float[] d = hundred ? bold : fine;
+                    int o = hundred ? b : f;
+                    for (int j = 0; j < 4; j += 2) { d[o + j] = w.x(t.at[4 * i + j + 1]); d[o + j + 1] = w.y(t.at[4 * i + j]); }
+                    if (hundred) b += 4; else f += 4;
+                }
+            }
             w.fine = java.util.Arrays.copyOf(fine, f);
             w.bold = java.util.Arrays.copyOf(bold, b);
+            w.e = e; w.gw = gw; w.gh = gh;
             w.shade = shade(e, gw, gh, (w.gx1 - w.gx0) / (gw - 1), light);
             return w;
         } catch (IOException | RuntimeException | OutOfMemoryError x) { return null; }
@@ -222,6 +244,110 @@ final class TrailMap extends View {
             px[Y * W + X] = v < 0 ? Look.mix(mid, dark, Math.min(1, -v * 1.6f)) : Look.mix(mid, bright, Math.min(1, v * 1.8f));
         }
         return Bitmap.createBitmap(px, W, H, Bitmap.Config.RGB_565);
+    }
+
+    // ------------------------------------------------------------ the way there
+
+    /** The open map, ready to search. Made the first time somebody asks. Not on the main thread. */
+    static Guide guide() {
+        World w = world;
+        if (w == null) return null;
+        synchronized (w) {
+            if (w.guide != null) return w.guide;
+            Guide g = new Guide(w.lat, w.lon, (la, lo) -> high(w, w.x(lo), w.y(la)));
+            for (Thing t : w.things) {
+                if (t.kind != RUN && t.kind != LIFT && t.kind != AREA) continue;
+                double[] ll = new double[t.m.length];
+                for (int i = 0; i + 1 < ll.length; i += 2) { ll[i] = w.lat - t.m[i + 1] / KY; ll[i + 1] = w.lon + t.m[i] / w.kx; }
+                g.add(t.kind, t.diff, t.name, ll);
+            }
+            return w.guide = g.ready();
+        }
+    }
+    private static float high(World w, float x, float y) {
+        float q = Math.max(0, Math.min(w.gw - 1.001f, (x - w.gx0) / (w.gx1 - w.gx0) * (w.gw - 1))), r = Math.max(0, Math.min(w.gh - 1.001f, (y - w.gy0) / (w.gy1 - w.gy0) * (w.gh - 1)));
+        int i = (int) r * w.gw + (int) q;
+        q -= (int) q; r -= (int) r;
+        return (w.e[i] * (1 - q) + w.e[i + 1] * q) * (1 - r) + (w.e[i + w.gw] * (1 - q) + w.e[i + w.gw + 1] * q) * r;
+    }
+    static boolean covers(double la, double lo) { World w = world; if (w == null) return false; float x = w.x(lo), y = w.y(la); return x > w.gx0 && x < w.gx1 && y > w.gy0 && y < w.gy1; }
+
+    static final class Place { String name; double lat, lon; int friend; boolean lift; }
+    interface Tapped { void on(Place p); }
+    Tapped tapped;
+
+    /** Lifts by their lower end, or runs by their top, by name. */
+    static List<Place> places(boolean lifts) {
+        World w = world;
+        List<Place> l = new ArrayList<>();
+        HashSet<String> said = new HashSet<>();
+        if (w != null) for (Thing t : w.named) if ((t.kind == LIFT) == lifts && said.add(t.name)) l.add(place(w, t));
+        l.sort((a, b) -> a.name.compareToIgnoreCase(b.name));
+        return l;
+    }
+    private static Place place(World w, Thing t) {
+        int z = t.m.length - 2;
+        boolean first = high(w, t.m[0], t.m[1]) < high(w, t.m[z], t.m[z + 1]) == (t.kind == LIFT);
+        Place p = new Place();
+        p.name = t.name; p.lift = t.kind == LIFT;
+        p.lat = w.lat - t.m[first ? 1 : z + 1] / KY; p.lon = w.lon + t.m[first ? 0 : z] / w.kx;
+        return p;
+    }
+
+    /** What is under the finger: a friend, the meeting point, a lift or a run. */
+    private void tap(float px, float py) {
+        World w = world;
+        if (w == null || tapped == null) return;
+        float wx = x + (px - getWidth() / 2f) * mpp, wy = y + (py - getHeight() / 2f) * mpp, best = 26 * dp * mpp;
+        Place p = null;
+        PhoneRadio s = PhoneRadio.on;
+        if (s != null) {
+            for (PhoneRadio.Friend f : s.friends()) {
+                float d = Double.isNaN(f.lat) ? 1e9f : (float) Math.hypot(w.x(f.lon) - wx, w.y(f.lat) - wy);
+                if (d < best) { best = d; p = new Place(); p.name = f.name; p.lat = f.lat; p.lon = f.lon; p.friend = f.id; }
+            }
+            Note m = s.meetPoint();
+            if (m != null && Math.hypot(w.x(m.lon) - wx, w.y(m.lat) - wy) < best) { p = new Place(); p.name = m.name.isEmpty() ? "Meeting point" : m.name; p.lat = m.lat; p.lon = m.lon; }
+        }
+        if (p == null) {
+            best = 20 * dp * mpp;
+            Thing at = null;
+            for (Thing t : w.named) {
+                if (wx < t.x0 - best || wx > t.x1 + best || wy < t.y0 - best || wy > t.y1 + best) continue;
+                float d = away(t.m, wx, wy);
+                if (d < best) { best = d; at = t; }
+            }
+            if (at != null) p = place(w, at);
+        }
+        if (p != null) tapped.on(p);
+    }
+
+    /** The way ahead: a wide light line with your colour inside, unlike any run. Dashed where it is only a direction. */
+    private void way(Canvas c, World w, int W, int H) {
+        Nav n = PhoneNav.of(a).nav;
+        if (!n.active()) return;
+        Guide.Follow f = n.follow();
+        float tx = W / 2f + (w.x(n.lon()) - x) / mpp, ty = H / 2f + (w.y(n.lat()) - y) / mpp;
+        path.reset();
+        if (f == null) {
+            if (n.searching() || here == null) return;
+            path.moveTo(W / 2f + (w.x(here.getLongitude()) - x) / mpp, H / 2f + (w.y(here.getLatitude()) - y) / mpp);
+            path.lineTo(tx, ty);
+        } else for (int i = f.step; i < f.r.steps.size(); i++) {
+            float[] m = f.r.steps.get(i).m;
+            for (int k = 0; k + 1 < m.length; k += 2) {
+                float qx = W / 2f + (w.x(f.g.lon(m[k])) - x) / mpp, qy = H / 2f + (w.y(f.g.lat(m[k + 1])) - y) / mpp;
+                if (k == 0 && i == f.step) path.moveTo(qx, qy); else path.lineTo(qx, qy);
+            }
+        }
+        p.setStyle(Paint.Style.STROKE); p.setStrokeJoin(Paint.Join.ROUND); p.setStrokeCap(Paint.Cap.ROUND);
+        if (f == null) p.setPathEffect(new android.graphics.DashPathEffect(new float[]{10 * dp, 12 * dp}, 0));
+        int[] col = {0xFF05080B, 0xFFFFFFFF, a.ACCENT};
+        float[] wide = {12, 9, 5};
+        for (int i = f == null ? 1 : 0; i < 3; i++) { p.setColor(col[i]); p.setStrokeWidth(wide[i] * dp); c.drawPath(path, p); }
+        p.setPathEffect(null);
+        p.setStyle(Paint.Style.FILL);
+        for (int i = 0; i < 3; i++) { p.setColor(col[i]); c.drawCircle(tx, ty, (10 - 2.4f * i) * dp, p); }
     }
 
     // ------------------------------------------------------------ where is that?
@@ -299,6 +425,7 @@ final class TrailMap extends View {
     private final GestureDetector drag = new GestureDetector(getContext(), new GestureDetector.SimpleOnGestureListener() {
         @Override public boolean onDown(MotionEvent e) { return true; }
         @Override public boolean onScroll(MotionEvent s, MotionEvent e, float dx, float dy) { follow = false; x += dx * mpp; y += dy * mpp; hold(); return true; }
+        @Override public boolean onSingleTapConfirmed(MotionEvent e) { tap(e.getX(), e.getY()); return true; }
         @Override public boolean onDoubleTap(MotionEvent e) { zoom(2, e.getX(), e.getY()); return true; }
     });
 
@@ -327,7 +454,7 @@ final class TrailMap extends View {
     // ------------------------------------------------------------ position
 
     private final LocationListener gps = new LocationListener() {
-        @Override public void onLocationChanged(Location l) { here = l; if (follow) me(); invalidate(); }
+        @Override public void onLocationChanged(Location l) { here = l; PhoneNav.of(a).fix(l); if (follow) me(); invalidate(); }
         @Override public void onStatusChanged(String q, int s, Bundle b) { }
         @Override public void onProviderEnabled(String q) { }
         @Override public void onProviderDisabled(String q) { }
@@ -564,6 +691,7 @@ final class TrailMap extends View {
 
     /** You, your friends and the meeting point. Friends off the view sit on its edge, in their direction. */
     private void live(Canvas c, World w, int W, int H) {
+        way(c, w, W, H);
         PhoneRadio s = PhoneRadio.on;
         Note meet = s == null ? null : s.meetPoint();
         if (meet != null) {
@@ -574,7 +702,7 @@ final class TrailMap extends View {
             c.drawLine(mx, my, mx, my - 26 * dp, p);
             path.reset(); path.moveTo(mx, my - 27 * dp); path.lineTo(mx + 18 * dp, my - 20 * dp); path.lineTo(mx, my - 13 * dp); path.close();
             p.setStyle(Paint.Style.FILL); p.setColor(a.ACCENT); c.drawPath(path, p);
-            tag(c, "Meet here", mx, my + 15 * dp, a.ACCENT);
+            tag(c, meet.name.isEmpty() ? "Meet here" : "Meet at " + meet.name, mx, my + 15 * dp, a.ACCENT);
         }
         if (here != null) {
             float mx = W / 2f + (w.x(here.getLongitude()) - x) / mpp, my = H / 2f + (w.y(here.getLatitude()) - y) / mpp;

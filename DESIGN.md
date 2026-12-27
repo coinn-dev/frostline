@@ -77,3 +77,15 @@ real topography behind. Buttons, rows and panels are the same rounded cap (`Key`
 - Radio and Maps are edge to edge; the next section peeks in below. Other tabs: large title, still grid behind (`GridStage.still`), text on it carries a halo.
 - Lists are ruled lines in one card (`item`), never boxes in boxes. Only things you press stand up as keys.
 - Tabs: drawn signs (`TabIcon`) with a word under each; the open one has a filled pill.
+
+## Directions (4.9)
+- The way is a wide light line with the accent inside, unlike any run. Dashed means "only a direction": the map knows no way.
+- One step at a time: arrow, distance, name. Left is two short buzzes, right is one long one, anything else a single short one.
+- The watch's MAP key becomes the next turn while a way is on. Nothing new to learn: pressing it still opens the map.
+- Say what isn't known. A slope nobody has drawn is called that, and a run harder than the setting is announced before you set off.
+- GPS runs for directions only while they are on, every 3 s. A day being recorded brings its own.
+
+## Watch (4.9)
+- Text to read sits on a flat block, never straight on the pattern. Keys have an edge, blocks don't.
+- Names step aside for people on the map, and the clock steps aside for a friend straight ahead.
+- Friends pull the watch's grid. It is redrawn only after clear movement, four times a second at most, 1.5 s in battery saver.
