@@ -272,8 +272,8 @@ final class Group {
             default:
                 if (bag.isNew(n) && age < (n.kind == Note.QUICK ? 1_800 : 10_800)) {
                     String late = age > 90 ? " (" + age / 60 + " min ago)" : "";
-                    if (n.kind == Note.QUICK) tell(name, Note.QUICK_TEXT[n.value] + late);
-                    else if (n.kind == Note.MEET) { if (meet.set(n.aged((int) age), now())) tell(name, "Meet " + (n.name.isEmpty() ? "here" : "at " + n.name) + how() + late); }
+                    if (n.kind == Note.QUICK) message(name, Note.QUICK_TEXT[n.value] + late);
+                    else if (n.kind == Note.MEET) { if (meet.set(n.aged((int) age), now())) message(name, "Meet " + (n.name.isEmpty() ? "here" : "at " + n.name) + how() + late); }
                     else if (n.kind == Note.MEET_CLEAR) { meet.clear(n.about); add(name, "Cleared the meeting point"); }
                 }
                 byte[] ack = s.sendNote(Note.about(Note.ACK, id(), n.id), from);
@@ -285,6 +285,12 @@ final class Group {
     private String how() {
         Location l = s.myFix();
         return l == null ? "" : ", " + Ui.dist(meet.metres(l.getLatitude(), l.getLongitude())) + " away";
+    }
+
+    /** From a friend: a strong buzz, and a little later a voice reads it. */
+    private void message(String who, String text) {
+        add(who, text);
+        s.message(who, text);
     }
 
     private void tell(String who, String text) {

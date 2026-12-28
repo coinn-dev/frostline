@@ -243,6 +243,15 @@ public class RadioService extends Service implements Tracker.Sink {
         tracker = new Tracker(this, this);
         bridge = new Bridge(this);
         group = new Group(this, main);
+        aloud = new Aloud(this, main, new Aloud.Host() {
+            @Override public boolean quiet() { return quietNow() && speaker.jitter.queuedMs() == 0; }
+            @Override public android.media.AudioAttributes sound() {
+                return new android.media.AudioAttributes.Builder().setUsage(Prefs.get(RadioService.this, Prefs.SPEAKER) == 1 ? android.media.AudioAttributes.USAGE_ALARM : android.media.AudioAttributes.USAGE_MEDIA)
+                        .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH).build();
+            }
+            @Override public void begin() { main.removeCallbacks(restoreVolume); if (Prefs.get(RadioService.this, Prefs.VOICE) > 0) raiseVolume(); }
+            @Override public void end() { if (rxOrigin == 0) main.postDelayed(restoreVolume, 500); }
+        });
         trail = new Trail(this, main);
         Cleaner.load(this, Prefs.sp(this));
         seal = Prefs.seal(this);
@@ -340,6 +349,7 @@ public class RadioService extends Service implements Tracker.Sink {
         trail.stop();
         replay.stop();
         group.catchUp.stop();
+        aloud.close();
         bridge.apply(false);
         if (wasTracking) setTracking(false);
         dropAll();
@@ -1502,6 +1512,7 @@ public class RadioService extends Service implements Tracker.Sink {
 
     private void beginRx(int origin, String name, int color, int sport, int s, boolean priv) {
         rxLock.acquire(150_000);
+        aloud.stop();
         replay.begin(name);
         group.catchUp.stop();
         ear.begin();
@@ -1543,6 +1554,7 @@ public class RadioService extends Service implements Tracker.Sink {
     /** The last voices again. false: somebody is talking, or there is nothing yet. */
     boolean playAgain() {
         if (rx || tx || !replay.any()) return false;
+        aloud.stop();
         rxLock.acquire(40_000);
         int lvl = Prefs.get(this, Prefs.VOICE);
         main.removeCallbacks(restoreVolume);
@@ -1558,6 +1570,7 @@ public class RadioService extends Service implements Tracker.Sink {
     boolean playMissed() {
         CatchUp.Missed m = group.catchUp.next(SystemClock.elapsedRealtime());
         if (rx || tx || m == null) return false;
+        aloud.stop();
         rxLock.acquire(m.seconds * 1000L + 10_000);
         int lvl = Prefs.get(this, Prefs.VOICE);
         main.removeCallbacks(restoreVolume);
@@ -1720,6 +1733,7 @@ public class RadioService extends Service implements Tracker.Sink {
         testing = false;
         replay.stop();
         group.catchUp.stop();
+        aloud.stop();
         speaker.hush();
         if (peers.isEmpty()) main.post(this::look);
         txTarget = talkTarget != 0 ? talkTarget : replying() ? replyTo : 0;
@@ -1836,6 +1850,7 @@ public class RadioService extends Service implements Tracker.Sink {
         testing = true;
         replay.stop();
         group.catchUp.stop();
+        aloud.stop();
         speaker.hush();
         tape.clear();
         txStartAt = SystemClock.uptimeMillis();
@@ -2089,6 +2104,20 @@ public class RadioService extends Service implements Tracker.Sink {
     void look() { if (running && peers.size() < MAX_LINKS) refreshDiscovery(); }
 
     void tellGroup(String title, String text) { alert(13, title, text, false, new Intent(this, MessagesActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); }
+
+    Aloud aloud;
+    /** A friend's quick message. The buzz is ours, so the notification keeps still. */
+    void message(String who, String text) {
+        Aloud.buzz(this);
+        NotificationManager nm = getSystemService(NotificationManager.class);
+        NotificationChannel c = new NotificationChannel("quick", "Quick messages", NotificationManager.IMPORTANCE_HIGH);
+        c.enableVibration(false);
+        c.setSound(null, null);
+        nm.createNotificationChannel(c);
+        nm.notify(13, new Notification.Builder(this, "quick").setSmallIcon(R.drawable.ic_stat_radio).setContentTitle(who).setContentText(text)
+                .setContentIntent(PendingIntent.getActivity(this, 13, new Intent(this, MessagesActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT)).setAutoCancel(true).build());
+        if (Prefs.get(this, Prefs.ALOUD) == 1) aloud.later(Aloud.spoken(who, text));
+    }
 
     void changed() { publish(); notifyMap(); }
 

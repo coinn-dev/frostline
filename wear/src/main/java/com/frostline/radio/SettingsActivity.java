@@ -171,6 +171,8 @@ public class SettingsActivity extends Activity {
                 if (s != null) s.group.catchSetting();
             }, 0);
             list.addView(WearList.note(c, "Friends who missed a call get it once they're back in range. Both sides need this on"));
+            choice("Read messages out loud", Prefs.ALOUD, new String[]{"Off", "On"});
+            list.addView(WearList.note(c, "\"Wait for me\" and the like: a strong buzz, then a voice reads it 5 seconds later"));
             choice("Gloves", Prefs.GLOVE, new String[]{"Off", "On, stronger clicks"});
             list.addView(WearList.header(c, "Map and days"));
             choice("Friends see where I am", Prefs.SHARE_POS, new String[]{"Off", "While recording, or when they look"});

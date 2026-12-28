@@ -170,3 +170,8 @@ real topography behind. Buttons, rows and panels are the same rounded cap (`Key`
 
 ## Blocking (4.21)
 - `Blocked` (shared): a list of radio numbers on my own devices, sent between phone and watch as `/blocked`, the newest list counts. Whatever comes from them is still passed on for the others, but not heard, shown or alarmed. They can still hear me: only a private code stops that, and the app says so.
+
+## Quick messages out loud (4.22)
+- `Aloud` (shared): a quick message or a meeting point from a friend gives one 2 s buzz at full strength, and 5 s after it ends Android's own voice reads it ("Sam says: Wait for me"). Its notification keeps still, on a channel of its own.
+- Calls go first: it waits until the radio is quiet, stops when a call starts, and reads the message again from the beginning afterwards. More than 90 s late it isn't read any more.
+- The voice is started when the message arrives, so that the wait hides its start, and closed after 30 s. One switch per device, on by default. A device without a voice buzzes and shows the message.

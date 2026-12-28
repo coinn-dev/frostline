@@ -175,6 +175,10 @@ final class RadioTab implements SensorEventListener {
             a.build();
         });
         a.item(set, "Catch-up calls", "Friends who missed your call get it once they're back in Bluetooth range, and you get theirs. Works with everyone who has this on.", PhoneRadio.flag(a, "catchUp") ? "ON" : "OFF", v -> flip("catchUp"));
+        a.item(set, "Read messages out loud", "\"Wait for me\" and the like: a strong buzz, then a voice reads it 5 seconds later.", PhoneRadio.flag(a, "aloud") ? "ON" : "OFF", v -> {
+            p.edit().putBoolean("aloud", !PhoneRadio.flag(a, "aloud")).apply();
+            a.build();
+        });
         a.item(set, "Range booster", "For a spare phone. Leave it plugged in, high up with a clear view. It passes everyone's calls on, plays nothing and shares no position. Keep this off on the phone you carry.", PhoneRadio.booster(a) ? "ON" : "OFF", v -> {
             p.edit().putBoolean("booster", !PhoneRadio.booster(a)).apply();
             again();

@@ -70,6 +70,10 @@ public final class PhoneRadio extends Service {
         NotificationManager nm = getSystemService(NotificationManager.class);
         nm.createNotificationChannel(new NotificationChannel("radio", "Radio", NotificationManager.IMPORTANCE_LOW));
         nm.createNotificationChannel(new NotificationChannel("friends", "Messages and alerts", NotificationManager.IMPORTANCE_HIGH));
+        NotificationChannel quick = new NotificationChannel("quick", "Quick messages", NotificationManager.IMPORTANCE_HIGH);
+        quick.enableVibration(false);                       // the buzz is ours
+        quick.setSound(null, null);
+        nm.createNotificationChannel(quick);
         nm.createNotificationChannel(new NotificationChannel("help", "Help calls", NotificationManager.IMPORTANCE_HIGH));
         if (!foreground()) { stopSelf(); return START_NOT_STICKY; }
         prefs(this).edit().putBoolean("on", true).apply();
@@ -116,6 +120,12 @@ public final class PhoneRadio extends Service {
         startedAt = now();
         Cleaner.load(this, p);
         wake = new Wake(this, h);
+        aloud = new Aloud(this, h, new Aloud.Host() {
+            @Override public boolean quiet() { return mic == null && talker == 0 && speaker.jitter.queuedMs() == 0; }
+            @Override public android.media.AudioAttributes sound() { return new android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_MEDIA).setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH).build(); }
+            @Override public void begin() { getSystemService(AudioManager.class).requestAudioFocus(focus); }
+            @Override public void end() { if (talker == 0 && mic == null) getSystemService(AudioManager.class).abandonAudioFocusRequest(focus); }
+        });
         h.post(() -> {
             BluetoothManager bm = getSystemService(BluetoothManager.class);
             BluetoothAdapter a = bm == null ? null : bm.getAdapter();
@@ -238,6 +248,7 @@ public final class PhoneRadio extends Service {
             getSystemService(android.hardware.SensorManager.class).cancelTriggerSensor(carried, motion);
             if (core != null && watches != null) core.send(Proto.NOTE, 0, Note.hello(newId(), Note.RADIO_LEAVING).toBytes());
             if (mic != null) mic.finish();
+            aloud.close();
             speaker.end();
             ear.close();
             wifi.stop();
@@ -406,8 +417,8 @@ public final class PhoneRadio extends Service {
             default:
                 if (outbox.isNew(n) && age < (n.kind == Note.QUICK ? 1_800 : 10_800)) {
                     String late = age > 90 ? " (" + age / 60 + " min ago)" : "";
-                    if (n.kind == Note.QUICK) tell(f.name, Note.QUICK_TEXT[n.value] + late, f.id);
-                    else if (n.kind == Note.MEET) { if (meet.set(n.aged((int) age), now())) tell(f.name, "Meet " + (n.name.isEmpty() ? "here" : "at " + n.name) + meetText() + late, f.id); }
+                    if (n.kind == Note.QUICK) message(f.name, Note.QUICK_TEXT[n.value] + late, f.id);
+                    else if (n.kind == Note.MEET) { if (meet.set(n.aged((int) age), now())) message(f.name, "Meet " + (n.name.isEmpty() ? "here" : "at " + n.name) + meetText() + late, f.id); }
                     else if (n.kind == Note.MEET_CLEAR) { meet.clear(n.about); note(f.name + " cancelled the meeting point", true); }
                 }
                 byte[] ack = core.send(Proto.NOTE, f.id, Note.about(Note.ACK, newId(), n.id).toBytes());
@@ -415,6 +426,16 @@ public final class PhoneRadio extends Service {
         }
         if (!viaNet && n.kind != Note.HELLO && n.kind != Note.SEEN) mail(raw); // one person's signal serves everybody nearby
     }
+
+    /** From a friend: a strong buzz, and a little later a voice reads it. */
+    private void message(String who, String what, int id) {
+        note(who + ": " + what, true);
+        if (booster) return;
+        Aloud.buzz(this);
+        if (!visible) alert("quick", id, who, what);
+        if (flag(this, "aloud")) aloud.later(Aloud.spoken(who, what));
+    }
+    Aloud aloud;
 
     private void tell(String who, String what, int id) {
         note(who + ": " + what, false);
@@ -449,6 +470,7 @@ public final class PhoneRadio extends Service {
             CatchUp.Missed m = catchUp.next(now());
             if (mic != null || talker != 0 || m == null) return;
             getSystemService(NotificationManager.class).cancel(MISSED);
+            aloud.stop();
             awake.acquire(m.seconds * 1000L + 10_000);
             AudioManager am = getSystemService(AudioManager.class);
             am.requestAudioFocus(focus);
@@ -470,6 +492,7 @@ public final class PhoneRadio extends Service {
         ear.begin();
         replay.begin(f.name);
         catchUp.stop();
+        aloud.stop();
         lastVoice = -1;
         h.postDelayed(silence, 500);
         if (booster) return;                                // passed on, but not played: it sits in a room with other people
@@ -497,6 +520,7 @@ public final class PhoneRadio extends Service {
     void playAgain() {
         h.post(() -> {
             if (mic != null || talker != 0 || !replay.any()) return;
+            aloud.stop();
             awake.acquire(40_000);
             AudioManager am = getSystemService(AudioManager.class);
             am.requestAudioFocus(focus);
@@ -540,6 +564,7 @@ public final class PhoneRadio extends Service {
             if (mic != null) return;
             replay.stop();
             catchUp.stop();
+            aloud.stop();
             if (talker != 0) { note("Wait for " + friend(talker, null).name + " to finish", true); show(); return; }
             boolean later = (watches == null || watches.count() == 0) && !mail.canTalk();
             if (later && !catchUp.canLeave(now())) { note("Nobody in range to hear you", true); show(); return; }
