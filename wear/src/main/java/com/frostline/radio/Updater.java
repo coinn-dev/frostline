@@ -99,6 +99,7 @@ public final class Updater extends BroadcastReceiver {
             r.getDataMap().putString("vn", c.getPackageManager().getPackageInfo(c.getPackageName(), 0).versionName);
             String w = waiting(c);
             r.getDataMap().putString("waiting", w == null ? "" : w);
+            r.getDataMap().putLong("ts", System.currentTimeMillis());      // unchanged data wouldn't be sent again
             Wearable.getDataClient(c).putDataItem(r.asPutDataRequest().setUrgent());
         } catch (PackageManager.NameNotFoundException | RuntimeException ignored) { }
     }

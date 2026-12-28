@@ -37,7 +37,7 @@ import java.util.function.IntConsumer;
  * only a file signed with the same key as this app. The watch then gets its part from here.
  */
 public final class AppUpdate extends BroadcastReceiver {
-    private static final String REPO = "coinn-dev/frostline", FILE = "Frostline-Phone.apk", DONE = "com.frostline.radio.APP_INSTALLED";
+    private static final String REPO = "coinn-dev/frostline", FILE = "Frostline-Phone.apk", DEV_FILE = "Frostline-Phone-DEV.apk", DONE = "com.frostline.radio.APP_INSTALLED";
     static volatile int percent = -1;                        // of a download under way
 
     static String mine(Context c) { try { return c.getPackageManager().getPackageInfo(c.getPackageName(), 0).versionName; } catch (PackageManager.NameNotFoundException e) { return "0"; } }
@@ -67,7 +67,7 @@ public final class AppUpdate extends BroadcastReceiver {
             int code = h.getResponseCode();
             if (code != 200 && code != 404) throw new IOException("" + code);
             String was = Store.sp(c).getString("newVersion", ""), v = "", url = "";
-            if (code == 200) try (InputStream in = h.getInputStream()) { String[] r = read(new String(all(in), StandardCharsets.UTF_8)); if (r != null) { v = r[0]; url = r[1]; } }
+            if (code == 200) try (InputStream in = h.getInputStream()) { String[] r = read(new String(all(in), StandardCharsets.UTF_8), BuildConfig.DEV); if (r != null) { v = r[0]; url = r[1]; } }
             h.disconnect();
             Store.sp(c).edit().putLong("updateLook", t).putString("newVersion", v).putString("newUrl", url).apply();
             if (!newer(v, mine(c)) || v.equals(was)) return false;
@@ -77,15 +77,21 @@ public final class AppUpdate extends BroadcastReceiver {
     }
 
     /** Version and download address, or null if the release has no app in it. */
-    static String[] read(String json) throws JSONException {
+    static String[] read(String json) throws JSONException { return read(json, false); }
+    /** dev: the developer's own version stays one, if the release has it. */
+    static String[] read(String json, boolean dev) throws JSONException {
+        String[] normal = null;
         JSONObject o = new JSONObject(json);
         String v = o.getString("tag_name").replaceFirst("^[vV]", "");
         JSONArray a = o.getJSONArray("assets");
         for (int i = 0; i < a.length(); i++) {
             String u = a.getJSONObject(i).getString("browser_download_url");
-            if (a.getJSONObject(i).getString("name").equals(FILE) && u.startsWith("https://github.com/" + REPO + "/releases/download/")) return new String[]{v, u};
+            if (!u.startsWith("https://github.com/" + REPO + "/releases/download/")) continue;
+            String file = a.getJSONObject(i).getString("name");
+            if (dev && file.equals(DEV_FILE)) return new String[]{v, u};
+            if (file.equals(FILE)) normal = new String[]{v, u};
         }
-        return null;
+        return normal;
     }
 
     private static HttpURLConnection open(String u) throws IOException {
@@ -115,7 +121,7 @@ public final class AppUpdate extends BroadcastReceiver {
                 }
             }
             if (size > 0 && n != size) return "The download was cut off. Try again";
-            if (!ours(c, f)) return "That file isn't signed by Frostline's maker, so it wasn't installed";
+            if (!ours(c, f)) return "This Frostline came from somewhere else, so it can't be updated. Remove it and install the one from GitHub, once";
             install(c, f);
             return null;
         } catch (IOException | RuntimeException e) { return "Couldn't download it. Check your internet"; }

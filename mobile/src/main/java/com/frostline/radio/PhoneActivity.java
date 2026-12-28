@@ -89,11 +89,19 @@ public class PhoneActivity extends Activity {
         super.onStart();
         shown = true;
         Store.sp(this).registerOnSharedPreferenceChangeListener(onStore);
-        com.google.android.gms.wearable.Wearable.getNodeClient(this).getConnectedNodes().addOnSuccessListener(ns -> {
-            watchName = ns.isEmpty() ? null : ns.get(0).getDisplayName();
-            build();
-        });
+        root.removeCallbacks(lookAgain);
+        root.post(lookAgain);
     }
+
+    WatchLink link;
+    /** Every few seconds while the app is open, so that a watch shows up by itself. */
+    private final Runnable lookAgain = new Runnable() {
+        @Override public void run() {
+            if (link == null) link = new WatchLink(PhoneActivity.this);
+            link.look(l -> { watchName = l.state == WatchLink.State.READY || l.state == WatchLink.State.SILENT ? l.name : null; if (shown) build(); });
+            root.postDelayed(this, 4_000);
+        }
+    };
 
     private boolean shown;
 
@@ -105,6 +113,7 @@ public class PhoneActivity extends Activity {
     @Override public void onRequestPermissionsResult(int code, String[] p, int[] r) { radio.answered(code); }
 
     @Override protected void onStop() {
+        root.removeCallbacks(lookAgain);
         shown = false;
         radio.stop();
         Store.sp(this).unregisterOnSharedPreferenceChangeListener(onStore);
@@ -366,10 +375,11 @@ public class PhoneActivity extends Activity {
         if (!full) {
             root.addView(over(text(TABS[tab].toUpperCase(Locale.ROOT), 38, T1, KEY)));
             String sub = tab == TRIP ? trip == null || trip.isEmpty() ? "Snow and weather for every day" : "" : tab == DAYS ? "What you rode, ready for Slopes"
-                    : watchName == null ? "No watch connected" : watchName + " connected" + (WatchUpdate.behind(this) ? ", update available" : "");
+                    : link == null || link.state == WatchLink.State.NO_WATCH || link.state == WatchLink.State.LOOKING ? "No watch connected. Tap for help" : link.state == WatchLink.State.SILENT ? link.name + " doesn't answer. Tap for help" : link.name + " connected" + (WatchUpdate.behind(this) ? ", update available" : "");
             if (!sub.isEmpty()) {
                 TextView u = over(text(sub, 15, T2, REG));
                 u.setPadding(0, dp(6), 0, 0);
+                if (sub.endsWith("Tap for help")) u.setOnClickListener(v -> watchHelp());
                 root.addView(u);
             }
         }
@@ -648,14 +658,31 @@ public class PhoneActivity extends Activity {
 
     private boolean sending;
 
+    /** Why isn't my watch there? The same words as on the card. */
+    private void watchHelp() {
+        if (link == null) return;
+        android.app.AlertDialog.Builder b = new android.app.AlertDialog.Builder(this).setTitle(link.title()).setMessage(link.help()).setNegativeButton("Close", null);
+        if (link.state == WatchLink.State.NO_WATCH) b.setPositiveButton("Open the watch's app", (d, w) -> WatchLink.openPairing(this));
+        b.show();
+    }
+
     private void updateCard() {
-        LinearLayout card = card("Watch app");
+        LinearLayout card = card("Your watch");
+        if (link != null && link.state != WatchLink.State.READY) {
+            card.addView(text(link.title(), 20, T1, KEY));
+            TextView q = text(link.help(), 14, T2, REG);
+            q.setLineSpacing(0, 1.3f);
+            q.setPadding(0, dp(6), 0, 0);
+            card.addView(q);
+            if (link.state == WatchLink.State.NO_WATCH) card.addView(button("Open the watch's app", false, v -> WatchLink.openPairing(this)), gap(14));
+            return;
+        }
         String mine = WatchUpdate.bundled(this), theirs = Store.sp(this).getString("watchVn", null), waiting = Store.sp(this).getString("watchWaiting", "");
         String now, what;
         boolean offer = false;
         if (theirs == null) {
             now = "Not seen yet";
-            what = "Open Frostline on the watch. If it isn't on there yet, see New watch below.";
+            what = "Open Frostline on the watch once.";
         } else if (!WatchUpdate.behind(this)) {
             now = "Version " + theirs;
             what = "Up to date.";
@@ -672,10 +699,11 @@ public class PhoneActivity extends Activity {
             offer = true;
         }
         card.addView(text(now, 20, T1, KEY));
-        TextView t = text(what, 14, T2, REG);
+        TextView t = text((link == null || link.name.isEmpty() ? "" : link.title() + ". ") + what, 14, T2, REG);
         t.setLineSpacing(0, 1.3f);
         t.setPadding(0, dp(6), 0, 0);
         card.addView(t);
+        if (link != null && link.state == WatchLink.State.READY && theirs != null && !AppUpdate.newer("4.23", theirs)) card.addView(button("Buzz my watch", false, v -> link.buzz()), gap(14));
         if (offer) {
             boolean again = now.startsWith("Sending");
             card.addView(button(again ? "Send again" : "Update watch to " + mine, !again, v -> {

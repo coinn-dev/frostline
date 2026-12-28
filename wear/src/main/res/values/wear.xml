@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- how the phone app sees that Frostline is on this watch, signed with the same key -->
+    <string-array name="android_wear_capabilities"><item>frostline_watch</item></string-array>
+</resources>

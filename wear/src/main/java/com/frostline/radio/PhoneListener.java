@@ -8,6 +8,16 @@ import com.google.android.gms.wearable.WearableListenerService;
 
 /** Receives profile edits, colours and resort maps from the Frostline phone app. */
 public class PhoneListener extends WearableListenerService {
+    /** The phone app asks who is there, or wants to be felt. */
+    @Override public void onMessageReceived(com.google.android.gms.wearable.MessageEvent e) {
+        if ("/hello".equals(e.getPath())) Updater.report(this);
+        else if ("/buzz".equals(e.getPath())) {
+            android.os.Vibrator v = getSystemService(android.os.Vibrator.class);
+            if (v != null) v.vibrate(android.os.VibrationEffect.createWaveform(new long[]{0, 300, 150, 300}, -1));
+            Updater.report(this);
+        }
+    }
+
     @Override public void onDataChanged(DataEventBuffer events) {
         for (DataEvent e : events) {
             if (e.getType() != DataEvent.TYPE_CHANGED) continue;

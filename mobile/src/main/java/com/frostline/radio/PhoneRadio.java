@@ -249,6 +249,7 @@ public final class PhoneRadio extends Service {
             if (core != null && watches != null) core.send(Proto.NOTE, 0, Note.hello(newId(), Note.RADIO_LEAVING).toBytes());
             if (mic != null) mic.finish();
             aloud.close();
+            if (pinning != null) pinning.stop();
             speaker.end();
             ear.close();
             wifi.stop();
@@ -611,16 +612,29 @@ public final class PhoneRadio extends Service {
     // ---- messages and places
     void quick(int which) { h.post(() -> { share(Note.quick(newId(), which)); note("You: " + Note.QUICK_TEXT[which], true); show(); }); }
 
+    private Spot pinning;
+    private volatile String pinned = "";                              // what the screen tells about it, once
+    boolean pinning() { return pinning != null; }
+    String pinned() { String t = pinned; pinned = ""; return t; }
+
+    /** "Meet here": where I am at this moment, not where I last was. */
     void regroup() {
         h.post(() -> {
-            if (here == null || now() - here.getElapsedRealtimeNanos() / 1_000_000 > 60_000) note("No GPS yet, so there's no spot to share", true);
-            else {
-                Note n = Note.meet(newId(), here.getLatitude(), here.getLongitude(), "");
+            if (pinning != null) return;
+            boolean[] over = {false};
+            Spot s = Spot.find(this, h, here, l -> {
+                over[0] = true;
+                pinning = null;
+                if (l == null) { pinned = "Couldn't find where you are. Check that Location is on, or go outside"; note(pinned, true); show(); return; }
+                if (here == null || Spot.age(l) < Spot.age(here)) here = l;
+                Note n = Note.meet(newId(), l.getLatitude(), l.getLongitude(), "");
                 meet.set(n, now());
                 share(n);
-                note("You: Meet here", true);
-            }
-            show();
+                pinned = "Pinned where you are" + Spot.rough(l) + ". Friends see it on their map";
+                note("You: Meet here" + Spot.rough(l), true);
+                show();
+            });
+            if (!over[0]) { pinning = s; show(); }
         });
     }
     /** A lift, a run or any spot picked on the map. */

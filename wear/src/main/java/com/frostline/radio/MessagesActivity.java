@@ -1,6 +1,7 @@
 package com.frostline.radio;
 
 import android.app.Activity;
+import android.content.Context;
 import android.os.Bundle;
 import android.view.MotionEvent;
 import android.widget.LinearLayout;
@@ -54,8 +55,10 @@ public class MessagesActivity extends Activity {
         if (s.group.meet.active(android.os.SystemClock.elapsedRealtime()) != null)
             list.addView(WearList.button(this, "Clear meeting point", true, () -> { s.group.endMeet(); build(); }));
         else list.addView(WearList.button(this, "Meet at my spot", true, () -> {
-            if (s.group.meetHere()) finish();
-            else Toast.makeText(this, "No GPS yet. Try again in a moment", Toast.LENGTH_LONG).show();
+            Context app = getApplicationContext();
+            s.group.meetHere(t -> Toast.makeText(app, t, Toast.LENGTH_LONG).show());
+            if (s.group.pinning()) Toast.makeText(app, "Finding where you are", Toast.LENGTH_SHORT).show();
+            finish();
         }));
         for (int i : ORDER) list.addView(WearList.button(this, Note.QUICK_TEXT[i], false, () -> {
             boolean kept = s.group.quick(i);

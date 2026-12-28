@@ -79,7 +79,7 @@ final class Group {
         mail.group(k.isEmpty() ? null : Base64.decode(k, Base64.NO_WRAP), s.id());
     }
 
-    void stop() { mail.stop(); }
+    void stop() { mail.stop(); if (pinning != null) pinning.stop(); pinning = null; }
 
     void leave() { if (s.linkedAny()) s.sendNote(Note.hello(id(), Note.RADIO_LEAVING), 0); }
 
@@ -203,17 +203,28 @@ final class Group {
         return s.linkedAny() || !able.isEmpty();
     }
 
-    /** false: no position yet. */
-    boolean meetHere() {
-        Location l = s.myFix();
-        if (l == null || SystemClock.elapsedRealtimeNanos() - l.getElapsedRealtimeNanos() > 60_000_000_000L) return false;
-        Note n = Note.meet(id(), l.getLatitude(), l.getLongitude(), "");
-        lastMessage = n.id;
-        meet.set(n, now());
-        add("You", "Meet here");
-        share(n);
-        s.changed();
-        return true;
+    private Spot pinning;
+    boolean pinning() { return pinning != null; }
+
+    /** Pins where I am at this moment, not where I last was. told gets one line about how it went. */
+    void meetHere(java.util.function.Consumer<String> told) {
+        if (pinning != null) return;
+        boolean[] over = {false};
+        Spot f = Spot.find(s, h, s.myFix(), l -> {
+            over[0] = true;
+            pinning = null;
+            if (l == null) { told.accept("Couldn't find where you are. Go outside and try again"); s.changed(); return; }
+            Note n = Note.meet(id(), l.getLatitude(), l.getLongitude(), "");
+            lastMessage = n.id;
+            meet.set(n, now());
+            add("You", "Meet here" + Spot.rough(l));
+            share(n);
+            s.guided(l);
+            s.buzz(80);
+            told.accept("Pinned where you are" + Spot.rough(l));
+            s.changed();
+        });
+        if (!over[0]) pinning = f;
     }
 
     void endMeet() {

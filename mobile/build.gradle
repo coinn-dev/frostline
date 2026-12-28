@@ -9,9 +9,12 @@ android {
         applicationId 'com.frostline.radio'
         minSdk 29
         targetSdk 35
-        versionCode 73
-        versionName '4.22'
+        versionCode 74
+        versionName '4.23'
+        buildConfigField 'boolean', 'DEV', project.hasProperty('dev') ? 'true' : 'false'
+        if (project.hasProperty('dev')) versionNameSuffix ' dev'
     }
+    buildFeatures { buildConfig true }
     // what the bundled watch app is, so the phone knows when the watch is behind
     def wearGradle = file("${rootDir}/wear/build.gradle").text
     defaultConfig.resValue 'integer', 'watch_version_code', (wearGradle =~ /versionCode (\d+)/)[0][1]

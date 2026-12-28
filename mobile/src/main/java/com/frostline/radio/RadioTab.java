@@ -35,6 +35,7 @@ import java.util.Locale;
 
 /** The phone as a radio of its own: no watch needed. The talk key stays at the bottom; everything else scrolls. */
 final class RadioTab implements SensorEventListener {
+    private static final int PIN = Integer.MIN_VALUE;         // the meeting point, among the friends
     static final int ASK_ON = 21, ASK_MIC = 22;
     static final int LIVE = 0xFFFF4B3A;
     private static final int[] QUICK = {0, 1, 5, 3, 2, 4};
@@ -56,7 +57,7 @@ final class RadioTab implements SensorEventListener {
         PhoneRadio s = PhoneRadio.on;
         FrameLayout top = new FrameLayout(a);
         top.addView(stage = new GridStage(a), new FrameLayout.LayoutParams(-1, -1));
-        stage.picked = id -> { PhoneRadio r = PhoneRadio.on; if (r != null) for (PhoneRadio.Friend f : r.friends()) if (f.id == id) person(f); };
+        stage.picked = id -> { PhoneRadio r = PhoneRadio.on; Note pin = r == null || id != PIN ? null : r.meetPoint(); if (pin != null) { PhoneNav.of(a).go(pin.name.isEmpty() ? "the meeting point" : pin.name, pin.lat, pin.lon, 0); a.go(PhoneActivity.MAPS); return; } if (r != null) for (PhoneRadio.Friend f : r.friends()) if (f.id == id) person(f); };
         LinearLayout words = column();
         words.addView(title = a.over(a.text("", 32, a.T1, PhoneActivity.KEY)));
         words.addView(note = a.over(a.text("", 15, a.T2, PhoneActivity.REG)));
@@ -283,13 +284,26 @@ final class RadioTab implements SensorEventListener {
             m.far = known ? (m.out ? "last seen " : "") + (m.metres < 15 ? m.out ? "here" : "beside you" : m.metres < 1000 ? Math.round(m.metres / 5) * 5 + " m" : String.format(Locale.US, "%.1f km", m.metres / 1000)) : m.out ? "out of range" : "in range";
             marks.add(m);
         }
+        Note pin = s == null ? null : s.meetPoint();
+        if (pin != null && me != null) {                       // the meeting point stands among the friends
+            GridStage.Mark m = new GridStage.Mark();
+            m.id = PIN;
+            m.name = pin.name.isEmpty() ? "Meet here" : pin.name;
+            m.colour = a.ACCENT;
+            m.metres = (float) Geo.metres(me.getLatitude(), me.getLongitude(), pin.lat, pin.lon);
+            m.bearing = Geo.bearing(me.getLatitude(), me.getLongitude(), pin.lat, pin.lon);
+            m.far = m.metres < 15 ? "you're here" : m.metres < 1000 ? Math.round(m.metres / 5) * 5 + " m" : String.format(Locale.US, "%.1f km", m.metres / 1000);
+            marks.add(m);
+        }
         stage.set(s != null, mode == 1, marks);
         if (s == null) return;
         CatchUp.Missed m0 = mode == 0 ? s.missed() : null;
         missed.setVisibility(m0 == null ? View.GONE : View.VISIBLE);
         if (m0 != null) { int n = s.catchUp.unheard(); missed.setText(m0.played ? "Play missed call again" : n > 1 ? "Play " + n + " missed calls" : "Play missed call, " + m0.seconds + " s"); }
         again.setVisibility(s.replay.any() && mode == 0 ? View.VISIBLE : View.GONE);
-        regroup.setText(s.meeting() ? "Clear meeting point" : "Meet here");
+        regroup.setText(s.pinning() ? "Finding you" : s.meeting() ? "Clear meeting point" : "Meet here");
+        String told = s.pinned();
+        if (!told.isEmpty()) Toast.makeText(a, told, Toast.LENGTH_LONG).show();
         String l = String.join("\n", s.log());
         log.setText(l.isEmpty() ? "Messages and alerts show up here." : l);
 
