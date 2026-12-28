@@ -24,6 +24,10 @@ Want it private? Set a private code (Setup, Private code). Then only people with
 - **Anybody with the code is trusted.** They can hear everything and pretend to be somebody else in the group.
 - **Zello friends:** calls that go to Zello leave our encryption, and Zello's own rules apply.
 
+## What stays after I remove it?
+
+From 4.25 your settings can come back when you install Frostline again within 30 days: name, channel, private code, blocked people and the list of your days. Android keeps that copy in your own Google account, if backup is turned on there. We can't see it. The Zello password is never in it. Without that backup, and without ticking "keep app data" when you remove the app, everything is gone.
+
 ## Why it asks for each permission
 
 | Permission | Why |

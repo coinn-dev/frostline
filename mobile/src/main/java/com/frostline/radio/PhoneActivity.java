@@ -1218,6 +1218,7 @@ public class PhoneActivity extends Activity {
 
     /** Opens the day directly in Slopes if installed, otherwise the share sheet. */
     private void sendToSlopes(Uri uri) {
+        if (!mine(uri)) return;
         Intent send = new Intent(Intent.ACTION_SEND).setType(GPX)
                 .putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         Intent probe = new Intent(Intent.ACTION_SEND).setType("*/*");
@@ -1235,7 +1236,15 @@ public class PhoneActivity extends Activity {
                 .putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "Send day to"));
     }
 
+    /** After a new install Android may no longer let me hand on a file from before. It is still in the Downloads. */
+    private boolean mine(Uri uri) {
+        try (InputStream in = getContentResolver().openInputStream(uri)) { if (in != null) return true; } catch (java.io.IOException | RuntimeException ignored) { }
+        Toast.makeText(this, "This day is from before you installed Frostline again. Its file is in Downloads/Frostline", Toast.LENGTH_LONG).show();
+        return false;
+    }
+
     private void share(Uri uri) {
+        if (!mine(uri)) return;
         startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND).setType(GPX)
                 .putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "Share day"));
     }

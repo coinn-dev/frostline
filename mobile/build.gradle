@@ -9,8 +9,8 @@ android {
         applicationId 'com.frostline.radio'
         minSdk 29
         targetSdk 35
-        versionCode 74
-        versionName '4.23'
+        versionCode 76
+        versionName '4.25'
         buildConfigField 'boolean', 'DEV', project.hasProperty('dev') ? 'true' : 'false'
         if (project.hasProperty('dev')) versionNameSuffix ' dev'
     }

@@ -180,3 +180,9 @@ real topography behind. Buttons, rows and panels are the same rounded cap (`Key`
 - `Spot` (shared): "Meet here" asks GPS, Android's own mix and the network at once, and pins the first position from this moment within 25 m, after 6 s one within 60 m, after 20 s the best there is, and says how rough it is. Before, it took any position up to a minute old, and with none it only wrote a line in the log. The pin also stands among the friends on the phone's Radio tab; a tap starts directions.
 - `WatchLink` (phone): looks every 4 s while the app is open. The watch announces the capability `frostline_watch`, which Google's layer only shows to an app with the same signature, so three cases can be told apart and explained: no watch, a watch where Frostline doesn't answer, and connected. `/hello` makes the watch tell its version, `/buzz` makes it buzz.
 - An app with another signature now says so in words that help.
+
+## It remembers (4.25)
+- `Keep` (shared, the Application of both apps) copies the settings into `keep.xml`, without passwords (everything Zello), what belongs to a single day, and map files. That is the only file Android's backup may take, to the owner's own Google account.
+- Installed again, Android puts the file back before the first start and `Keep` fills the settings from it. `hasFragileUserData` adds a "keep app data" box to Android's uninstall question on phones, which keeps everything.
+- A new installation is told by its first-install time, the age by the last use. More than 30 days: all of it is cleared. On another device the radio gets a new number, because two radios with one number don't hear each other.
+- Limits that aren't ours: the backup is made about once a day, on Wi-Fi (watches: charging, Wear OS 4 and later), and only with backup turned on. An app signed with another key gets nothing back.

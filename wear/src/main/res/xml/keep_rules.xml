@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Only the tidy copy, see Keep. Passwords and the rest stay on the device. -->
+<data-extraction-rules>
+    <cloud-backup><include domain="sharedpref" path="keep.xml" /></cloud-backup>
+    <device-transfer><include domain="sharedpref" path="keep.xml" /></device-transfer>
+</data-extraction-rules>
