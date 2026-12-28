@@ -7,8 +7,8 @@ android {
         applicationId 'com.frostline.radio'   // same id as the phone app = they can talk to each other
         minSdk 30
         targetSdk 35
-        versionCode 71
-        versionName '4.25'
+        versionCode 72
+        versionName '4.26'
         // ./gradlew -Pdev=true builds the developer's own version, with the test broadcast
         buildConfigField 'boolean', 'DEV', project.hasProperty('dev') ? 'true' : 'false'
         if (project.hasProperty('dev')) versionNameSuffix ' dev'
