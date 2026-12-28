@@ -176,8 +176,7 @@ real topography behind. Buttons, rows and panels are the same rounded cap (`Key`
 - Calls go first: it waits until the radio is quiet, stops when a call starts, and reads the message again from the beginning afterwards. More than 90 s late it isn't read any more.
 - The voice is started when the message arrives, so that the wait hides its start, and closed after 30 s. One switch per device, on by default. A device without a voice buzzes and shows the message.
 
-## Meet here, the watch link, and DEV updates (4.23)
+## Meet here and the watch link (4.23)
 - `Spot` (shared): "Meet here" asks GPS, Android's own mix and the network at once, and pins the first position from this moment within 25 m, after 6 s one within 60 m, after 20 s the best there is, and says how rough it is. Before, it took any position up to a minute old, and with none it only wrote a line in the log. The pin also stands among the friends on the phone's Radio tab; a tap starts directions.
 - `WatchLink` (phone): looks every 4 s while the app is open. The watch announces the capability `frostline_watch`, which Google's layer only shows to an app with the same signature, so three cases can be told apart and explained: no watch, a watch where Frostline doesn't answer, and connected. `/hello` makes the watch tell its version, `/buzz` makes it buzz.
-- A DEV phone app looks for `Frostline-Phone-DEV.apk` in the release first, and takes the normal one if there is none. `1 - sign.bat` puts everything a release needs in one folder.
 - An app with another signature now says so in words that help.
