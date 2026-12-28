@@ -167,3 +167,6 @@ real topography behind. Buttons, rows and panels are the same rounded cap (`Key`
   - After changing the code, the mailbox position of the old group was kept, so kept messages of the new group were skipped until its count caught up. `mailOf` says whose position it is.
   - The phone kept talking to one chosen friend after changing channel or code, when that friend wasn't there any more.
 - A link that sends something the watch can't read is closed, whatever goes wrong while reading it.
+
+## Blocking (4.21)
+- `Blocked` (shared): a list of radio numbers on my own devices, sent between phone and watch as `/blocked`, the newest list counts. Whatever comes from them is still passed on for the others, but not heard, shown or alarmed. They can still hear me: only a private code stops that, and the app says so.

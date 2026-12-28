@@ -20,6 +20,7 @@ public class PhoneListener extends WearableListenerService {
             else if ("/goto".equals(path)) Trail.fromPhone(this, m);
             else if ("/close".equals(path)) Trail.applyClose(this, m);
             else if ("/code".equals(path)) PhoneLink.saveCode(this, m);
+            else if ("/blocked".equals(path)) { RadioService s = RadioService.get(); if (Blocked.take(Prefs.sp(this), m.getString("text", ""), m.getLong("ts")) && s != null) s.blockedChanged(); }
             else if ("/update".equals(path)) Updater.receive(this, m);
             else if (path.startsWith("/mappack/")) PhoneLink.savePack(this, m);
         }

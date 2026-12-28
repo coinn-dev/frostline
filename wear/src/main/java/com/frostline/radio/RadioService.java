@@ -936,12 +936,35 @@ public class RadioService extends Service implements Tracker.Sink {
             }
         }
         p.name = name;
+        if (Blocked.has(Prefs.sp(this), id)) { main.post(() -> { updateStatus(); publish(); }); return; }
         Prefs.saveContact(this, id, name, color, sport);
         Friend f = friend(id, name, color, sport);
         f.direct = true;
         f.hops = 1;
         final String called = name;
         main.post(() -> { group.linked(id, called); updateStatus(); publish(); notifyMap(); });
+    }
+
+    /** Neither heard nor seen any more, or again. Main thread. */
+    void block(int id, String name, boolean on) {
+        Blocked.set(Prefs.sp(this), id, name, on);
+        Blocked.push(this, Prefs.sp(this));
+        blockedChanged();
+    }
+    void blockedChanged() {
+        main.post(() -> {
+            for (int id : Blocked.all(Prefs.sp(this)).keySet()) {
+                if (rxOrigin == id) endRx(false);
+                if (talkTarget == id) setTarget(0, "Everyone");
+                friends.remove(id);
+                helpKnown.remove(id);
+                getSystemService(NotificationManager.class).cancel("help" + id, 10);
+                group.forget(id);
+            }
+            updateStatus();
+            publish();
+            notifyMap();
+        });
     }
 
     private Friend friend(int id, String name, int color, int sport) {
@@ -1055,7 +1078,7 @@ public class RadioService extends Service implements Tracker.Sink {
         if (!linkedTo(p.id)) {
             Friend f = friends.get(p.id);
             if (f != null) f.direct = false;
-            if (running && !p.quiet) { if (!group.helper(p.id)) lostAt = SystemClock.elapsedRealtime(); group.lost(p.id); }
+            if (running && !p.quiet && !Blocked.has(Prefs.sp(this), p.id)) { if (!group.helper(p.id)) lostAt = SystemClock.elapsedRealtime(); group.lost(p.id); }
         }
         if (!running) return;
         if (peers.isEmpty()) {
@@ -1361,7 +1384,8 @@ public class RadioService extends Service implements Tracker.Sink {
         if (!markSeen(origin, s)) return;
         if (kind == T_START) voiceRadio(true); else if (kind == T_END) voiceRadio(false);
         int hops = Math.max(1, TTL - ttl + 1);
-        if (from != null && origin > 0) group.heard(origin, hops == 1);
+        boolean no = Blocked.has(Prefs.sp(this), origin);      // still passed on for the others, but not for me
+        if (from != null && origin > 0 && !no) group.heard(origin, hops == 1);
         if (kind == T_NOTE && from != null && kind != type && plainLen > MESH_HDR + 1 && plain[MESH_HDR + 1] != Note.HELLO && plain[MESH_HDR + 1] != Note.VOICE) group.carry(type, buf, len);          // one watch with internet serves everybody nearby
 
         if (from != null && kind != type && goesFar(kind, plain, MESH_HDR, plainLen - MESH_HDR)) {
@@ -1378,7 +1402,7 @@ public class RadioService extends Service implements Tracker.Sink {
             sendAll(f, from, kind == T_AUDIO || kind == T_NOTE && VoicePack.isVoice(plain, MESH_HDR, plainLen - MESH_HDR));
         }
 
-        deliver(kind, origin, s, target, hops, plain, plainLen, pcm);
+        if (!no) deliver(kind, origin, s, target, hops, plain, plainLen, pcm);
     }
 
     /** A packet seen for the first time, whether from Bluetooth or from Zello. */

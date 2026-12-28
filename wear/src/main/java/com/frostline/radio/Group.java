@@ -172,6 +172,8 @@ final class Group {
         return n > 0 || !s.linkedAny();                         // only the internet to talk over: everybody there has the new one
     }
 
+    void forget(int id) { watch.left(id); able.remove((Integer) id); }
+
     /** A phone left somewhere to pass calls on, not a person. */
     boolean helper(int id) { return watch.isHelper(id); }
     boolean isOut(int id) { return watch.isOut(id); }

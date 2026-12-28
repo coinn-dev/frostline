@@ -260,6 +260,7 @@ public final class PhoneRadio extends Service {
     private final Watches.Listener links = new Watches.Listener() {
         @Override public void linked(Watches.Peer p) {
             core.add(p);
+            if (Blocked.has(Store.sp(PhoneRadio.this), p.id)) return;      // still passes other people's calls on
             Friend f = friend(p.id, p.name);
             f.heard = now(); f.internet = false; f.colour = p.colour;
             linkedAt = now();
@@ -273,6 +274,7 @@ public final class PhoneRadio extends Service {
         }
         @Override public void lost(Watches.Peer p) {
             core.remove(p);
+            if (Blocked.has(Store.sp(PhoneRadio.this), p.id)) return;
             watch.linkLost(p.id, now());
             sayHello(Note.ANSWER_ME);                      // still there, through somebody else?
             wake.later(gone, 20_500);
@@ -302,6 +304,7 @@ public final class PhoneRadio extends Service {
     private void packet(Core.Link from, int type, int id, int to, int hops, byte[] d, byte[] raw) {
         boolean viaNet = from == netLink;
         if (viaNet && type != Proto.NOTE && type != Proto.HELP && (type < Proto.TALK || type > Proto.TALK_END)) return;
+        if (Blocked.has(Store.sp(this), id)) return;
         Friend f = friend(id, null);
         if (!viaNet) heard(f, hops == 0);
         switch (type) {
@@ -556,6 +559,25 @@ public final class PhoneRadio extends Service {
             });
             mic.start();
             lastSent = now();
+            show();
+        });
+    }
+    /** Neither heard nor seen any more, or again. */
+    void block(int id, String name, boolean on) {
+        Blocked.set(Store.sp(this), id, name, on);
+        Blocked.push(this, Store.sp(this));
+        blockedChanged();
+    }
+    void blockedChanged() {
+        h.post(() -> {
+            for (int id : Blocked.all(Store.sp(this)).keySet()) {
+                if (talker == id) hush();
+                if (talkTo == id) talkTo = 0;
+                watch.left(id);
+                helped.remove(id);
+                getSystemService(NotificationManager.class).cancel("help" + id, 9_000);
+                synchronized (friends) { friends.remove(id); }
+            }
             show();
         });
     }

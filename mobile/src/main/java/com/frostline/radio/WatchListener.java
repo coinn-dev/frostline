@@ -41,6 +41,8 @@ public class WatchListener extends WearableListenerService {
                 DayBoard.merge(Store.sp(this), m.getString("text", ""));
             } else if ("/close".equals(path)) {
                 Store.applyClose(this, m);
+            } else if ("/blocked".equals(path)) {
+                if (Blocked.take(Store.sp(this), m.getString("text", ""), m.getLong("ts")) && PhoneRadio.on != null) PhoneRadio.on.blockedChanged();
             } else if ("/version".equals(path)) {
                 WatchUpdate.reported(this, m);
             } else if ("/packs".equals(path)) {

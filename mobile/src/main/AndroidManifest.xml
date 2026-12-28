@@ -90,6 +90,7 @@
                 <data android:scheme="wear" android:host="*" android:pathPrefix="/profile" />
                 <data android:scheme="wear" android:host="*" android:pathPrefix="/group" />
                 <data android:scheme="wear" android:host="*" android:pathPrefix="/close" />
+                <data android:scheme="wear" android:host="*" android:pathPrefix="/blocked" />
             </intent-filter>
         </service>
     </application>

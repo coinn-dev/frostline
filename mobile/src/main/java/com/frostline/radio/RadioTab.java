@@ -159,6 +159,14 @@ final class RadioTab implements SensorEventListener {
         a.item(set, "Private code (optional)", code.isEmpty() ? "Off. The channel is enough to talk. Turn it on to keep strangers out." : Code.weak(code) ? "On, but easy to guess. Friends without it can't hear you." : "On. Friends without it can't hear you.", code.isEmpty() ? "OFF" : Code.show(code), v -> askCode());
         if (!code.isEmpty()) a.item(set, "Send the private code", "Sends the code to a friend. Only give it to people who may hear you and see where you are.", "SEND", v -> a.startActivity(android.content.Intent.createChooser(
                 new android.content.Intent(android.content.Intent.ACTION_SEND).setType("text/plain").putExtra(android.content.Intent.EXTRA_TEXT, "Our Frostline private code: " + code + "\nIn the phone app: Setup, Private code. Channel " + PhoneRadio.channel(a) + "."), "Send the private code")));
+        java.util.Map<Integer, String> no = Blocked.all(Store.sp(a));
+        if (!no.isEmpty()) a.item(set, "Blocked people", String.join(", ", no.values()), String.valueOf(no.size()), v -> {
+            Integer[] ids = no.keySet().toArray(new Integer[0]);
+            dialog("Tap a name to unblock").setItems(no.values().toArray(new String[0]), (d, w) -> {
+                if (PhoneRadio.on != null) PhoneRadio.on.block(ids[w], "", false); else { Blocked.set(Store.sp(a), ids[w], "", false); Blocked.push(a, Store.sp(a)); }
+                a.build();
+            }).setNegativeButton("Close", null).show();
+        });
         a.item(set, "Friends see where I am", code.isEmpty() ? "While the radio is on. That is anybody nearby on your channel." : "While the radio is on", PhoneRadio.flag(a, "share") ? "ON" : "OFF", v -> flip("share"));
         long used = PhoneRadio.on == null ? 0 : PhoneRadio.on.dataUsed();
         a.item(set, "Mobile data a day", (code.isEmpty() ? "Only works with a private code. " : "") + "Used only when a friend is out of range. An hour of talking is about 15 to 20 MB. Wi-Fi doesn't count."
@@ -309,15 +317,22 @@ final class RadioTab implements SensorEventListener {
     private void person(PhoneRadio.Friend f) {
         PhoneRadio s = PhoneRadio.on;
         if (s == null) return;
-        boolean known = !Double.isNaN(f.lat);
-        dialog(f.name).setItems(known ? new String[]{"Talk only to " + f.name, "Find " + f.name, "Directions to " + f.name} : new String[]{"Talk only to " + f.name, "Find " + f.name}, (d, w) -> {
+        List<String> what = new ArrayList<>(Arrays.asList("Talk only to " + f.name, "Find " + f.name));
+        if (!Double.isNaN(f.lat)) what.add("Directions to " + f.name);
+        what.add("Block " + f.name);
+        dialog(f.name).setItems(what.toArray(new String[0]), (d, w) -> {
+            String k = what.get(w);
             if (w == 0) s.talkTo(f.id);
-            else if (w == 2) { PhoneNav.of(a).go(f.name, f.lat, f.lon, f.id); a.go(PhoneActivity.MAPS); }
-            else {
-                s.find(f.id);
-                Toast.makeText(a, "Asking where they are", Toast.LENGTH_LONG).show();
-            }
+            else if (w == 1) { s.find(f.id); Toast.makeText(a, "Asking where they are", Toast.LENGTH_LONG).show(); }
+            else if (k.startsWith("Directions")) { PhoneNav.of(a).go(f.name, f.lat, f.lon, f.id); a.go(PhoneActivity.MAPS); }
+            else block(s, f);
         }).show();
+    }
+
+    private void block(PhoneRadio s, PhoneRadio.Friend f) {
+        boolean open = PhoneRadio.prefs(a).getString("code", "").isEmpty();
+        dialog("Block " + f.name + "?").setMessage("You won't hear them or see them, here and on your watch. They can still hear you" + (open ? " on this channel. To stop that, use a private code." : " while they have your private code. To stop that, change the code."))
+                .setPositiveButton("Block", (d, w) -> { s.block(f.id, f.name, true); h.postDelayed(a::build, 300); }).setNegativeButton("Cancel", null).show();
     }
 
     // ------------------------------------------------------------ talking and turning on
